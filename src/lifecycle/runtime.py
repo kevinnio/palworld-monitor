@@ -248,19 +248,30 @@ class LifecycleRuntime:
             request = self._telemetry_requests.get()
             if request is _SHUTDOWN or self._closing.is_set():
                 break
+
             if request.generation != self.supervisor.generation:
                 continue
-            version = None
-            if request.needs_version:
-                try:
-                    version = self.client.get_server_version()
-                except Exception:
-                    logging.exception("Server version request failed")
-            if self._closing.is_set():
-                break
+
+            sample = self._fetch_telemetry(request)
+            if sample is not None:
+                self._observations.put(sample)
+
+    def _fetch_telemetry(self, request):
+        version = None
+        server_name = None
+        if request.needs_version:
             try:
-                uptime = self.client.get_server_uptime()
+                version, server_name = self.client.get_server_info()
             except Exception:
-                logging.exception("Server uptime request failed")
-                uptime = None
-            self._observations.put(TelemetrySample(request, version, uptime))
+                logging.exception("Server info request failed")
+
+        if self._closing.is_set():
+            return None
+
+        try:
+            uptime = self.client.get_server_uptime()
+        except Exception:
+            logging.exception("Server uptime request failed")
+            uptime = None
+
+        return TelemetrySample(request, version, uptime, server_name=server_name)

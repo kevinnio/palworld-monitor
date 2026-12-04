@@ -152,13 +152,10 @@ On Windows the venv `python.exe` shim spawns a real uv-python child. Two
 
 ## Browser dialogs
 
-Kick, ban, unban, and stop use `confirm()`. Moderation results appear inline.
-Use the browser tool's dialog handling, or override `confirm()` in page JS
-before using the buttons:
-
-```js
-window.confirm = () => true;
-```
+Kick, ban, unban, and stop open an in-page styled `<dialog id="confirmDialog">`
+modal (not `window.confirm()`). Click `#confirmOkBtn` to confirm or
+`#confirmCancelBtn` / Escape to cancel. Moderation results appear in dismissible
+inline feedback banners.
 
 Alternatively, use the page's own fetch/API path with the CSRF token from
 `meta[name="csrf-token"]` and inspect the returned snapshot.
