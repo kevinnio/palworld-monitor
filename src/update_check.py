@@ -39,6 +39,16 @@ def releases_url(repo: str) -> str:
     )
 
 
+def _is_release_tag(text: str) -> bool:
+    """A release-tag shape a hexadecimal commit hash cannot satisfy.
+
+    A tag carries the leading ``v`` this project resolves tags by, or has a dot
+    between numeric components (``0.5.0``). A short hash — hex like ``3f90d51``
+    or all-numeric like ``0000000`` — has neither.
+    """
+    return text[:1] == "v" or "." in text
+
+
 def _parse_version(tag):
     """A comparable `Version`, or None when *tag* isn't a release tag.
 
@@ -47,8 +57,11 @@ def _parse_version(tag):
     """
     if not isinstance(tag, str):
         return None
+    text = tag.strip()
+    if not _is_release_tag(text):
+        return None
     try:
-        return Version(tag.strip())
+        return Version(text)
     except InvalidVersion:
         return None
 
@@ -129,5 +142,10 @@ def _run_check():
 
 
 def start_update_check():
-    """Run the release check on a daemon thread, off the startup path."""
-    threading.Thread(target=_run_check, name="update-check", daemon=True).start()
+    """Run the release check on a daemon thread, off the startup path.
+
+    Returns the thread so a caller (tests, graceful shutdown) can join it.
+    """
+    thread = threading.Thread(target=_run_check, name="update-check", daemon=True)
+    thread.start()
+    return thread

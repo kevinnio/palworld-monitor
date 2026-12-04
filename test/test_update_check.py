@@ -79,6 +79,11 @@ class TestNewerRelease:
     def test_commit_hashes_and_non_versions_are_unorderable(self, current):
         assert newer_release(current, "v0.6.0") is False
 
+    @pytest.mark.parametrize("current", ["0000000", "1234567", "fedcba0"])
+    def test_all_numeric_hashes_are_not_versions(self, current):
+        # A short hash can be all digits; it must never read as version 0.
+        assert newer_release(current, "v0.6.0") is False
+
     @pytest.mark.parametrize("tag", ["v0.5.0junk", "v.5.0", "v0.5..0", "v0.5.0-"])
     def test_malformed_suffixes_are_rejected(self, tag):
         assert newer_release(tag, "v0.6.0") is False
@@ -210,10 +215,7 @@ class TestStartUpdateCheck:
     def test_logs_the_notice_on_a_background_thread(self, caplog, monkeypatch):
         from src import update_check
 
-        done = threading.Event()
-
         def fake_check(repo=None):
-            done.set()
             return UpdateNotice(
                 current="v0.5.0",
                 latest="v0.6.0",
@@ -225,9 +227,10 @@ class TestStartUpdateCheck:
             update_check, "get_release_repo", lambda: "kevinnio/palworld-monitor"
         )
         with caplog.at_level(logging.INFO):
-            update_check.start_update_check()
-            assert done.wait(timeout=5)
+            thread = update_check.start_update_check()
+            thread.join(timeout=5)
 
+        assert not thread.is_alive()
         assert "v0.5.0" in caplog.text
         assert "v0.6.0" in caplog.text
 
@@ -256,18 +259,16 @@ class TestStartUpdateCheck:
     ):
         from src import update_check
 
-        done = threading.Event()
-
         def failing_check(repo=None):
-            done.set()
             raise RuntimeError("should be swallowed")
 
         monkeypatch.setattr(update_check, "check_for_update", failing_check)
         monkeypatch.setattr(
             update_check, "get_release_repo", lambda: "kevinnio/palworld-monitor"
         )
-        update_check.start_update_check()
-        assert done.wait(timeout=5)
+        thread = update_check.start_update_check()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
 
         # The exception is swallowed inside the thread: nothing reaches stderr.
         assert "Traceback" not in capsys.readouterr().err
