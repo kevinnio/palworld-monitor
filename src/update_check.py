@@ -1,0 +1,118 @@
+"""One-shot check at startup for a newer monitor release on GitHub.
+
+Runs on a daemon thread with a short timeout, so it never blocks or delays
+startup, and it never raises: offline, rate-limited, and malformed responses
+all resolve to no notice. Exactly one request to the public releases API, with
+no identifiers and no telemetry.
+"""
+
+import logging
+import re
+import threading
+from dataclasses import dataclass
+
+import requests
+
+from src.version import get_monitor_version, get_release_repo
+
+logger = logging.getLogger(__name__)
+
+RELEASES_API_TIMEOUT_SECONDS = 5.0
+# A release tag like "v0.5.0"; a short commit hash has no ordering.
+_VERSION_RE = re.compile(r"^v?(\d+(?:\.\d+)*)")
+
+
+@dataclass(frozen=True)
+class UpdateNotice:
+    """A newer release, with the running version and where to get it."""
+
+    current: str
+    latest: str
+    url: str
+
+
+def releases_url(repo: str) -> str:
+    """The public releases API URL for *repo* (`owner/name`)."""
+    return f"https://api.github.com/repos/{repo}/releases/latest"
+
+
+def _version_tuple(tag: str | None):
+    """Numeric version parts for ordering, or None when *tag* is not a release."""
+    match = _VERSION_RE.match(tag or "")
+    if not match:
+        return None
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def newer_release(current: str, latest: str) -> bool:
+    """True when *latest* is a strictly newer release tag than *current*."""
+    current_tuple = _version_tuple(current)
+    latest_tuple = _version_tuple(latest)
+    if current_tuple is None or latest_tuple is None:
+        return False
+    return latest_tuple > current_tuple
+
+
+def fetch_latest_release(
+    repo, get=requests.get, timeout=RELEASES_API_TIMEOUT_SECONDS
+):
+    """Return `(tag_name, html_url)` for the latest release, or `(None, None)`.
+
+    Any failure — offline, rate-limited, an HTTP error, a malformed body —
+    returns no release instead of raising.
+    """
+    try:
+        response = get(releases_url(repo), timeout=timeout)
+        response.raise_for_status()
+        data = response.json()
+    except Exception:
+        logger.debug("Release check failed")
+        return None, None
+    if not isinstance(data, dict):
+        return None, None
+    return data.get("tag_name"), data.get("html_url")
+
+
+def check_for_update(
+    current_version=None,
+    repo=None,
+    get=requests.get,
+    timeout=RELEASES_API_TIMEOUT_SECONDS,
+):
+    """Return an `UpdateNotice` when a newer release exists, else None.
+
+    Never raises: a missing version, an unparseable tag, or a failed request
+    all mean no notice.
+    """
+    if not repo:
+        return None
+    current = current_version or get_monitor_version()
+    if not current:
+        return None
+    latest, url = fetch_latest_release(repo, get=get, timeout=timeout)
+    if not latest or not url:
+        return None
+    if not newer_release(current, latest):
+        return None
+    return UpdateNotice(current=current, latest=latest, url=url)
+
+
+def _run_check():
+    """Resolve the repo and log a notice when a newer release is available."""
+    try:
+        notice = check_for_update(repo=get_release_repo())
+    except Exception:
+        return  # the check itself catches; never let this thread raise
+    if notice is None:
+        return
+    logger.info(
+        "A newer monitor release is available: %s -> %s (%s)",
+        notice.current,
+        notice.latest,
+        notice.url,
+    )
+
+
+def start_update_check():
+    """Run the release check on a daemon thread, off the startup path."""
+    threading.Thread(target=_run_check, name="update-check", daemon=True).start()

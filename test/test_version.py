@@ -3,7 +3,15 @@ from unittest.mock import patch
 
 import pytest
 
-from src.version import VERSION_FILE, get_monitor_version, resolve_git_version
+from src.version import (
+    REPO_FILE,
+    VERSION_FILE,
+    get_monitor_version,
+    get_release_repo,
+    repo_slug,
+    resolve_git_repo,
+    resolve_git_version,
+)
 
 
 def test_release_tag_has_priority(tmp_path):
@@ -43,3 +51,56 @@ def test_frozen_build_reads_packaged_version_only(tmp_path, monkeypatch, version
         run.assert_not_called()
     finally:
         get_monitor_version.cache_clear()
+
+
+@pytest.mark.parametrize(
+    ("remote", "slug"),
+    [
+        ("https://github.com/kevinnio/palworld-monitor.git", "kevinnio/palworld-monitor"),
+        ("https://github.com/kevinnio/palworld-monitor", "kevinnio/palworld-monitor"),
+        ("git@github.com:kevinnio/palworld-monitor.git", "kevinnio/palworld-monitor"),
+        ("ssh://git@github.com/kevinnio/palworld-monitor.git", "kevinnio/palworld-monitor"),
+        ("https://github.com/owner/repo.git/", "owner/repo"),
+        ("not-a-url", None),
+        ("https://github.com/only-one-part", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_repo_slug_parses_git_remote_urls(remote, slug):
+    assert repo_slug(remote) == slug
+
+
+def test_resolve_git_repo_reads_the_origin_remote(tmp_path):
+    with patch("src.version.subprocess.run") as run:
+        run.return_value.stdout = "https://github.com/kevinnio/palworld-monitor.git\n"
+        assert resolve_git_repo(tmp_path) == "kevinnio/palworld-monitor"
+    assert run.call_args.args[0] == ["git", "config", "--get", "remote.origin.url"]
+
+
+def test_resolve_git_repo_is_unknown_without_git(tmp_path):
+    with patch("src.version.subprocess.run", side_effect=FileNotFoundError):
+        assert resolve_git_repo(tmp_path) is None
+
+
+def test_frozen_build_reads_packaged_repo_only(tmp_path, monkeypatch):
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+    monkeypatch.setattr("sys._MEIPASS", str(tmp_path), raising=False)
+    (tmp_path / REPO_FILE).write_text("kevinnio/palworld-monitor", encoding="utf-8")
+    get_release_repo.cache_clear()
+    try:
+        with patch("src.version.subprocess.run") as run:
+            assert get_release_repo() == "kevinnio/palworld-monitor"
+        run.assert_not_called()
+    finally:
+        get_release_repo.cache_clear()
+
+
+def test_frozen_build_without_packaged_repo_is_unknown(tmp_path, monkeypatch):
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+    monkeypatch.setattr("sys._MEIPASS", str(tmp_path), raising=False)
+    get_release_repo.cache_clear()
+    try:
+        assert get_release_repo() is None
+    finally:
+        get_release_repo.cache_clear()

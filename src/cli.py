@@ -70,6 +70,10 @@ def build_parser():
         "--no-auto-stop", dest="autoStop", action="store_false", default=None,
         help="Disable auto-stop when server is empty",
     )
+    parser.add_argument(
+        "--no-update-check", dest="updateCheck", action="store_false", default=None,
+        help="Disable the startup check for a newer release",
+    )
 
     # Logging
     parser.add_argument(

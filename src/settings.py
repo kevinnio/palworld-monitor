@@ -117,6 +117,7 @@ class Settings:
                 "autoStart": True,
                 "autoStop": True,
                 "autoStopDelay": 120,
+                "updateCheck": True,
                 "enablePlayerTracking": True,
                 "pollingRate": 5,
                 "webUsername": "admin",
@@ -187,6 +188,7 @@ class Settings:
                 "playerTracking": "enablePlayerTracking",
                 "autoStart": "autoStart",
                 "autoStop": "autoStop",
+                "updateCheck": "updateCheck",
             },
             "autoStop": {
                 "stopDelay": "autoStopDelay",

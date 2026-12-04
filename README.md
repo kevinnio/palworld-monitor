@@ -33,6 +33,10 @@ uv run poe start    # same interactive first-run setup
 - Watch server state and players: name, Steam ID, level, online/offline.
 - See the running PalServer version and uptime. Monitor version shows the
   monitor's release tag, or its short commit hash for an untagged build.
+- At startup the monitor checks GitHub releases once for a newer version and
+  logs a notice (running version, latest version, release URL) when one is
+  available. Offline, rate-limited or failed checks stay silent; disable with
+  `--no-update-check`.
 - Start or stop the server manually.
 - Kick, ban or unban players, including bans already stored by PalServer.
 
@@ -89,6 +93,7 @@ keeps reading it and prints where to move it.
 | `web.showServerIP` | — | Show the server IP address in the web UI |
 | `features.autoStart` | `--no-auto-start` | Disable auto-start when a player connects |
 | `features.autoStop` | `--no-auto-stop` | Disable auto-stop when the server is empty |
+| `features.updateCheck` | `--no-update-check` | Check GitHub releases once at startup and log a notice when a newer version is available |
 | `features.playerTracking` | — | Track online/offline players. Important: for banning to work properly, `Pal/Saved/SaveGames/banlist.txt` must be writable by the account running the monitor |
 | `autoStop.stopDelay` | — | Seconds of an empty server before auto-stop (default `600`) |
 | `security.rateLimitEnabled` | — | Enable request rate limiting |
