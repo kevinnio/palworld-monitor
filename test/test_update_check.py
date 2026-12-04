@@ -58,11 +58,31 @@ class TestNewerRelease:
     def test_older_release_is_not_flagged(self):
         assert newer_release("v0.6.0", "v0.5.0") is False
 
-    @pytest.mark.parametrize("current", ["abc123d", "dev", ""])
-    def test_unorderable_running_versions_are_not_flagged(self, current):
-        # A short hash or anything without a leading version number cannot be
-        # ordered against a release tag safely.
+    def test_optional_v_prefix(self):
+        assert newer_release("0.5.0", "0.6.0") is True
+
+    def test_multi_digit_components_compare_numerically(self):
+        assert newer_release("v0.9.0", "v0.10.0") is True
+
+    def test_zero_padding_is_equivalent(self):
+        assert newer_release("v0.5", "v0.5.0") is False
+        assert newer_release("v0.5.0", "v0.5") is False
+
+    def test_stable_is_newer_than_a_prerelease_of_the_same_version(self):
+        # v0.6.0-rc.1 < v0.6.0: the stable release is an upgrade.
+        assert newer_release("v0.6.0-rc.1", "v0.6.0") is True
+
+    def test_newer_prerelease_is_flagged(self):
+        assert newer_release("v0.6.0-rc.1", "v0.6.0-rc.2") is True
+
+    @pytest.mark.parametrize("current", ["abc123d", "0abcdef", "dev", "3f90d51"])
+    def test_commit_hashes_and_non_versions_are_unorderable(self, current):
         assert newer_release(current, "v0.6.0") is False
+
+    @pytest.mark.parametrize("tag", ["v0.5.0junk", "v.5.0", "v0.5..0", "v0.5.0-"])
+    def test_malformed_suffixes_are_rejected(self, tag):
+        assert newer_release(tag, "v0.6.0") is False
+        assert newer_release("v0.5.0", tag) is False
 
     @pytest.mark.parametrize("latest", ["not-a-tag", "", None])
     def test_unparseable_latest_is_not_flagged(self, latest):
@@ -97,6 +117,31 @@ class TestFetchLatestRelease:
     def test_malformed_body_returns_no_release(self):
         get = fake_get(data=["not", "a", "release"])
         assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (None, None)
+
+    @pytest.mark.parametrize("tag", [123, 4.5, {"nested": 1}, ["v0.6.0"], None])
+    def test_non_string_tag_name_is_rejected(self, tag):
+        get = fake_get(data={"tag_name": tag, "html_url": "https://example.com"})
+        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (None, None)
+
+    @pytest.mark.parametrize("url", [123, {"nested": 1}, ["https://example.com"], None])
+    def test_non_string_url_is_rejected(self, url):
+        get = fake_get(data={"tag_name": "v0.6.0", "html_url": url})
+        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (None, None)
+
+    def test_blank_string_fields_are_rejected(self):
+        get = fake_get(data={"tag_name": "   ", "html_url": "https://example.com"})
+        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (None, None)
+        get = fake_get(data={"tag_name": "v0.6.0", "html_url": "  "})
+        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (None, None)
+
+    def test_exactly_one_request_is_made_per_check(self):
+        get = fake_get(data=release_json("v0.6.0"))
+        check_for_update(
+            current_version="v0.5.0",
+            repo="kevinnio/palworld-monitor",
+            get=get,
+        )
+        assert len(get.calls) == 1
 
     def test_missing_url_means_no_notice(self):
         get = fake_get(data={"tag_name": "v0.6.0"})  # no html_url
@@ -206,7 +251,9 @@ class TestStartUpdateCheck:
         assert not unblock.is_set()
         unblock.set()
 
-    def test_a_failing_check_never_raises(self, monkeypatch):
+    def test_a_failing_check_never_raises_or_logs_a_traceback(
+        self, monkeypatch, capsys
+    ):
         from src import update_check
 
         done = threading.Event()
@@ -222,12 +269,30 @@ class TestStartUpdateCheck:
         update_check.start_update_check()
         assert done.wait(timeout=5)
 
+        # The exception is swallowed inside the thread: nothing reaches stderr.
+        assert "Traceback" not in capsys.readouterr().err
+
 
 class TestSettingsIntegration:
     def test_update_check_defaults_on(self):
         assert Settings().updateCheck is True
 
+    def test_yaml_disables_the_check(self, tmp_path):
+        path = tmp_path / "settings.yaml"
+        path.write_text("features:\n  updateCheck: false\n", encoding="utf-8")
+        settings = Settings()
+        settings.readSettings(str(path))
+        assert settings.updateCheck is False
+
     def test_flag_disables_the_check(self):
         settings = Settings()
+        apply_overrides(parse_args(["--no-update-check"]), settings)
+        assert settings.updateCheck is False
+
+    def test_cli_flag_overrides_yaml_enabled(self, tmp_path):
+        path = tmp_path / "settings.yaml"
+        path.write_text("features:\n  updateCheck: true\n", encoding="utf-8")
+        settings = Settings()
+        settings.readSettings(str(path))
         apply_overrides(parse_args(["--no-update-check"]), settings)
         assert settings.updateCheck is False

@@ -7,19 +7,18 @@ no identifiers and no telemetry.
 """
 
 import logging
-import re
 import threading
 from dataclasses import dataclass
+from urllib.parse import quote
 
 import requests
+from packaging.version import InvalidVersion, Version
 
 from src.version import get_monitor_version, get_release_repo
 
 logger = logging.getLogger(__name__)
 
 RELEASES_API_TIMEOUT_SECONDS = 5.0
-# A release tag like "v0.5.0"; a short commit hash has no ordering.
-_VERSION_RE = re.compile(r"^v?(\d+(?:\.\d+)*)")
 
 
 @dataclass(frozen=True)
@@ -32,25 +31,35 @@ class UpdateNotice:
 
 
 def releases_url(repo: str) -> str:
-    """The public releases API URL for *repo* (`owner/name`)."""
-    return f"https://api.github.com/repos/{repo}/releases/latest"
+    """The public releases API URL for *repo* (`owner/name`), path segments quoted."""
+    owner, _, name = repo.partition("/")
+    return (
+        "https://api.github.com/repos/"
+        f"{quote(owner, safe='')}/{quote(name, safe='')}/releases/latest"
+    )
 
 
-def _version_tuple(tag: str | None):
-    """Numeric version parts for ordering, or None when *tag* is not a release."""
-    match = _VERSION_RE.match(tag or "")
-    if not match:
+def _parse_version(tag):
+    """A comparable `Version`, or None when *tag* isn't a release tag.
+
+    Accepts an optional leading ``v`` and full semantic versions; commit
+    hashes, malformed suffixes and other non-versions are rejected, not coerced.
+    """
+    if not isinstance(tag, str):
         return None
-    return tuple(int(part) for part in match.group(1).split("."))
+    try:
+        return Version(tag.strip())
+    except InvalidVersion:
+        return None
 
 
 def newer_release(current: str, latest: str) -> bool:
     """True when *latest* is a strictly newer release tag than *current*."""
-    current_tuple = _version_tuple(current)
-    latest_tuple = _version_tuple(latest)
-    if current_tuple is None or latest_tuple is None:
+    current_version = _parse_version(current)
+    latest_version = _parse_version(latest)
+    if current_version is None or latest_version is None:
         return False
-    return latest_tuple > current_tuple
+    return latest_version > current_version
 
 
 def fetch_latest_release(
@@ -58,8 +67,8 @@ def fetch_latest_release(
 ):
     """Return `(tag_name, html_url)` for the latest release, or `(None, None)`.
 
-    Any failure — offline, rate-limited, an HTTP error, a malformed body —
-    returns no release instead of raising.
+    Any failure — offline, rate-limited, an HTTP error, a malformed body, or a
+    non-string field — returns no release instead of raising.
     """
     try:
         response = get(releases_url(repo), timeout=timeout)
@@ -70,7 +79,13 @@ def fetch_latest_release(
         return None, None
     if not isinstance(data, dict):
         return None, None
-    return data.get("tag_name"), data.get("html_url")
+    tag = data.get("tag_name")
+    url = data.get("html_url")
+    if not isinstance(tag, str) or not tag.strip():
+        return None, None
+    if not isinstance(url, str) or not url.strip():
+        return None, None
+    return tag, url
 
 
 def check_for_update(
