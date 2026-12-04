@@ -1,10 +1,4 @@
-"""End-to-end smoke test for the Palworld Monitor autostart feature.
-
-Starts the monitor app, sends the magic client packet via UDP, and verifies
-that the Palworld server process is spawned.  No browser required.
-
-Run with: uv run poe smoke -k autostart
-"""
+"""Send the client packet and verify that the monitor starts PalServer."""
 
 import socket
 import time
@@ -31,8 +25,8 @@ def test_autostart(app_process):
     finally:
         sock.close()
 
-    deadline = time.time() + 30
-    while time.time() < deadline:
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
         if is_palworld_running():
             return
         time.sleep(1)

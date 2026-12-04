@@ -1,6 +1,5 @@
-# ============================================================================
-# E2E test settings for Palworld Monitor
-# ============================================================================
+# Canonical destructive E2E settings. The helpers kill PalServer processes and
+# free ports 8211-8213, so use this dummy configuration only on a disposable host.
 palserver:
   exePath: "python"
   exeArguments: "test/e2e/dummy/PalServer-Dummy.py"
