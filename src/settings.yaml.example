@@ -48,10 +48,6 @@ features:
   playerTracking: true
   autoStart: true
   autoStop: true
-  # Check GitHub releases once at startup and log a notice when a newer
-  # monitor version is available (running version, latest version, release URL).
-  # Offline, rate-limited or failed checks stay silent. Disable with false or
-  # --no-update-check.
   updateCheck: true
 
 # ============================================================================
