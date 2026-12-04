@@ -24,19 +24,15 @@ def _refresh_status(page: Page):
     page.wait_for_timeout(1500)
 
 
-def _wait_for_status(page: Page, on: bool, timeout: float = 180.0):
-    """Poll the dashboard until the server status matches `on`."""
+def _wait_for_server_on(page: Page, timeout: float = 90.0):
+    """Poll the dashboard until the server is online."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         _refresh_status(page)
-        if on and _server_is_on(page):
-            return
-        if not on and _server_is_off(page):
+        if _server_is_on(page):
             return
         time.sleep(2.0)
-    raise TimeoutError(
-        f"Server did not reach status {'ON' if on else 'OFF'} in {timeout}s"
-    )
+    raise TimeoutError(f"Server did not come online in {timeout}s")
 
 
 def _confirm_dialog(page: Page):
@@ -51,9 +47,9 @@ def _stop_server(page: Page, timeout: float = 60.0):
     _refresh_status(page)
     if _server_is_off(page):
         return
-
-    page.locator("#offBtn").click(timeout=10000)
-    _confirm_dialog(page)
+    if _server_is_on(page):
+        page.locator("#offBtn").click(timeout=10000)
+        _confirm_dialog(page)
     expect(page.locator(".status-off")).to_be_visible(timeout=timeout * 1000)
 
 
@@ -62,7 +58,7 @@ def _start_server(page: Page):
     kill_existing_palworld()
     _stop_server(page, timeout=30.0)
     page.locator("#onBtn").click(timeout=10000)
-    _wait_for_status(page, on=True, timeout=90.0)
+    _wait_for_server_on(page)
 
     _refresh_status(page)
     expect(page.locator("#playersInfo")).to_be_visible()

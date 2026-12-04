@@ -82,7 +82,7 @@ variants to the base settings for matching catalog scenarios:
 |---------|--------------------|
 | Base / happy path | `autoStart: true`, `autoStop: false` |
 | Degraded REST | `restPort: 8299`, `autoStart: false`, `autoStop: true`; start a dummy before the monitor so it is adopted while REST is unavailable |
-| Auto-stop | `autoStart: false`, `autoStop: true`, `stopDelay: 5`; start a dummy with `DUMMY_PLAYER_COUNT=0` before the monitor and wait past the 30 s startup guard plus delay |
+| Auto-stop | `autoStart: false`, `autoStop: true`, `stopDelay: 5`; after monitor startup cleanup and initial STOPPED, start a dummy with `DUMMY_PLAYER_COUNT=0` and wait past the 30 s startup guard plus delay |
 | Auto-stop disabled | `autoStart: false`, `autoStop: false`, `stopDelay: 5`; use an empty adopted dummy and wait past guard plus delay |
 | Player tracking disabled | `playerTracking: false`, `autoStart: false`, `autoStop: false`; start a dummy with players and seed `banlist.txt` next to the dummy |
 | Web disabled | `web.enabled: false`, `autoStart: true`; verify through `<app-dir>/logs/palworld-monitor.log`, UDP 8211, and dummy REST 8212 instead of a dashboard |

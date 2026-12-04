@@ -27,7 +27,7 @@ AREAS = (
             "src/process_manager.py",
             "src/auto_start.py",
         ),
-        "H2–H4, H8–H10, E1–E7, E11–E15, E21–E23",
+        "H2–H4, H8–H10, E1–E7, E11–E15, E21–E23, E29",
     ),
     (
         "web-ui",
@@ -37,12 +37,12 @@ AREAS = (
     (
         "players-bans",
         ("src/player_manager.py", "src/banlist_manager.py", "src/api_clients.py"),
-        "H5–H7, E5, E10, E17–E20, E24",
+        "H5–H7, E5, E10, E17–E20, E24, E29",
     ),
     (
         "settings-setup",
         ("src/settings.py", "src/cli.py", "src/setup_wizard.py", "src/main.py"),
-        "H1–H3, H10, E3, E5, E6, E22–E25",
+        "H1–H3, H10, E3, E5, E6, E13, E22–E25, E29",
     ),
     (
         "telemetry-build",
@@ -59,7 +59,11 @@ AREAS = (
         (".github/ISSUE_TEMPLATE/bug_report.yml",),
         "E31",
     ),
-    ("tests", ("test/",), "Review the affected scenarios and automated coverage"),
+    (
+        "tests",
+        ("test/", ".github/workflows/ci.yml"),
+        "Review the affected scenarios and automated coverage",
+    ),
     (
         "docs",
         ("AGENTS.md", "CONTRIBUTING.md", "README.md", "docs/"),
@@ -151,7 +155,7 @@ def main() -> int:
 
     if files:
         print("\nChanged areas and scenarios:")
-        scenarios = dict((name, guide) for name, _, guide in AREAS)
+        scenarios = {name: guide for name, _, guide in AREAS}
         for area, paths in classify(files).items():
             print(f"  {area}:")
             for path in paths:

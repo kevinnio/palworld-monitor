@@ -63,14 +63,14 @@ catalog: add new behavior, revise expected results, remove obsolete scenarios,
 and preserve the area/scenario mapping in `scripts/qa_delta.py`. A behavior
 change without the required catalog update is incomplete QA.
 
-Every run includes:
+The default run includes:
 
 - the baseline happy path and all scenarios reported for changed areas;
 - at least two unrelated edge cases, plus anything the user requested;
 - E16 cleanup, including after failures or interruptions.
 
-For a very small change, a focused baseline, the matching area, and one
-unrelated edge case are enough. For lifecycle, process, or web-state changes,
+For a very small change, a focused baseline, the matching area, one unrelated
+edge case, and E16 are enough. For lifecycle, process, or web-state changes,
 run the full happy path and full edge set.
 
 ## 4. Execute and observe
