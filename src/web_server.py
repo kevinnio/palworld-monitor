@@ -43,6 +43,20 @@ import threading
 BUG_REPORT_URL = "https://github.com/kevinnio/palworld-monitor/issues/new"
 
 
+def format_duration(seconds) -> str:
+    """Format a non-negative integer duration in seconds as e.g. '1h 2m 3s'."""
+    if type(seconds) is not int or seconds < 0:
+        return "—"
+
+    parts = []
+    remaining = seconds
+    for size, label in ((86400, "d"), (3600, "h"), (60, "m"), (1, "s")):
+        value, remaining = divmod(remaining, size)
+        if value:
+            parts.append(f"{value}{label}")
+    return " ".join(parts) or "0s"
+
+
 class WebServer:
     def __init__(
         self,
@@ -114,7 +128,8 @@ class WebServer:
                 return User(user_id)
             return None
 
-        # Register routes
+        # Register template filters and routes
+        self.app.add_template_filter(format_duration, "duration")
         self._register_routes()
 
         self._sse_clients: list[queue.Queue] = []
@@ -356,7 +371,7 @@ class WebServer:
         except OSError as e:
             logging.warning(f"Error while getting server IP: {e}")
             return "unknown"
-        return f"{lan_ip}:{settings.webServerPort}"
+        return f"{lan_ip}:{settings.palworldServerPort}"
 
     def _json_state(self, **extra):
         """Build a JSON response dict from one consistent committed snapshot."""

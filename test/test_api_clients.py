@@ -23,12 +23,20 @@ class TestRestClient:
 
     @pytest.mark.parametrize(
         "payload,expected",
-        [({"version": " v1.0.4 "}, "v1.0.4"), ({"version": ""}, None), ([], None)],
+        [
+            (
+                {"version": " v1.0.4 ", "servername": " My Palworld "},
+                ("v1.0.4", "My Palworld"),
+            ),
+            ({"version": "v1.0.4", "servername": "   "}, ("v1.0.4", None)),
+            ({"version": ""}, (None, None)),
+            ([], (None, None)),
+        ],
     )
-    def test_get_server_version(self, mock_settings, payload, expected):
+    def test_get_server_info(self, mock_settings, payload, expected):
         client = RestClient()
         with patch.object(client, "_make_get_request", return_value=payload) as get:
-            assert client.get_server_version() == expected
+            assert client.get_server_info() == expected
         get.assert_called_once_with("info", timeout=2)
 
     @pytest.mark.parametrize(

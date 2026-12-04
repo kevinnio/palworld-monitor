@@ -14,6 +14,10 @@ def _extract_steam_id(player):
     return player.get("steam_id") if isinstance(player, dict) else player
 
 
+def _clean_str(value) -> str | None:
+    return (value.strip() or None) if isinstance(value, str) else None
+
+
 class RestClient:
     """REST API client for communicating with PalWorld server."""
 
@@ -62,10 +66,12 @@ class RestClient:
         players = self.get_player_names()
         return len(players) if players is not None else None
 
-    def get_server_version(self) -> str | None:
+    def get_server_info(self) -> tuple[str | None, str | None]:
         info = self._make_get_request("info", timeout=2)
-        version = info.get("version") if isinstance(info, dict) else None
-        return (version.strip() or None) if isinstance(version, str) else None
+        if not isinstance(info, dict):
+            return None, None
+
+        return _clean_str(info.get("version")), _clean_str(info.get("servername"))
 
     def get_server_uptime(self) -> int | None:
         metrics = self._make_get_request("metrics", timeout=2)

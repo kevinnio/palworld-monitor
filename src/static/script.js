@@ -7,7 +7,6 @@ function initThemeButton() {
         const label = `Theme: ${theme}. Switch to ${next[theme]} theme`;
         button.title = label;
         button.setAttribute('aria-label', label);
-        button.classList.toggle('theme-system', theme === 'system');
     };
     update();
     button.addEventListener('click', () => {
@@ -20,22 +19,45 @@ function initThemeButton() {
 }
 
 let lastSnapshotRevision = -1;
+let latestSnapshot = null;
+let snapshotReceivedAt = 0;
+let activeFilter = 'all';
+let searchQuery = '';
+const feedbackTimers = new WeakMap();
 const byId = id => document.getElementById(id);
 
-function applySnapshot(data) {
+const COPY_ICON_SVG = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+const CHECK_ICON_SVG = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>';
+const SERVER_BUSY_LABELS = { startServer: 'Starting…', stopServer: 'Stopping…', getStatus: 'Refreshing…' };
+const PLAYER_BUSY_LABELS = { Kick: 'Kicking…', Ban: 'Banning…', Unban: 'Unbanning…' };
+const COMPLETED_VERBS = { Kick: 'kicked', Ban: 'banned', Unban: 'unbanned' };
+
+function applySnapshot(data, autoStopDelay) {
     if (!data) return;
+
     const revision = typeof data.revision === 'number' ? data.revision : 0;
     if (revision < lastSnapshotRevision) return;
+
     lastSnapshotRevision = revision;
+    latestSnapshot = data;
+    snapshotReceivedAt = Date.now();
+
+    const notice = byId('autoStopNotice');
+    if (notice && Number.isInteger(autoStopDelay)) {
+        notice.dataset.delay = String(autoStopDelay);
+    }
+
     updateServerStatusUI(data.state);
+    updateServerNameUI(data.palServerName);
     updatePlayerInfoUI(data);
     byId('palServerVersion').textContent = data.palServerVersion || '—';
-    byId('uptime').textContent = formatUptime(data.uptimeSeconds);
+    updateLiveCounters();
     byId('lastUpdatedText').textContent = new Date().toLocaleTimeString();
 }
 
-function formatUptime(seconds) {
+function formatDuration(seconds) {
     if (!Number.isInteger(seconds) || seconds < 0) return '—';
+
     const parts = [];
     for (const [size, label] of [[86400, 'd'], [3600, 'h'], [60, 'm'], [1, 's']]) {
         const value = Math.floor(seconds / size);
@@ -47,7 +69,18 @@ function formatUptime(seconds) {
 
 function setVisible(id, visible) {
     const element = byId(id);
-    if (element) element.style.display = visible ? '' : 'none';
+    if (!element) return;
+
+    element.style.display = visible ? '' : 'none';
+}
+
+function updateServerNameUI(serverName) {
+    const el = byId('serverName');
+    if (!el) return;
+
+    const clean = typeof serverName === 'string' ? serverName.trim() : '';
+    el.textContent = clean;
+    el.style.display = clean ? '' : 'none';
 }
 
 function updateServerStatusUI(state) {
@@ -60,85 +93,314 @@ function updateServerStatusUI(state) {
     setVisible('onBtn', state === 'STOPPED');
 }
 
-function updatePlayerInfoUI(data) {
-    const roster = byId('playersInfo');
-    const playerData = data.playerData || 'unknown';
-    const stopped = data.state === 'STOPPED';
-    byId('onlineCount').textContent = stopped ? '0 online' : playerData === 'ok' && Number.isInteger(data.playerCount)
-        ? `${data.playerCount} online` : '— online';
-    byId('playerDataStatus').textContent = playerData === 'unavailable'
-        ? 'Player data unavailable - showing last known roster' : 'Player data not available yet';
-    setVisible('playerDataStatus', !stopped && playerData !== 'ok');
+function updateLiveCounters() {
+    if (!latestSnapshot) return;
 
+    const elapsed = Math.max(0, Math.floor((Date.now() - snapshotReceivedAt) / 1000));
+    const running = latestSnapshot.state === 'RUNNING';
+    updateUptimeDisplay(elapsed, running);
+    updateAutoStopDisplay(elapsed, running);
+}
+
+function updateUptimeDisplay(elapsed, running) {
+    const uptimeEl = byId('uptime');
+    if (!uptimeEl) return;
+
+    const base = latestSnapshot.uptimeSeconds;
+    uptimeEl.textContent = running && Number.isInteger(base)
+        ? formatDuration(base + elapsed)
+        : formatDuration(base);
+}
+
+function updateAutoStopDisplay(elapsed, running) {
+    const notice = byId('autoStopNotice');
+    const textEl = byId('autoStopText');
+    if (!notice || !textEl || !running) return;
+
+    const baseRemaining = latestSnapshot.autoStopRemainingSeconds;
+    if (Number.isInteger(baseRemaining)) {
+        const remaining = Math.max(0, baseRemaining - elapsed);
+        notice.dataset.active = 'true';
+        textEl.replaceChildren(
+            document.createTextNode('Auto-stopping in '),
+            createStrong('ServerAutoOffTime', formatDuration(remaining)),
+            document.createTextNode(' (no players online).'),
+        );
+        return;
+    }
+
+    delete notice.dataset.active;
+    const delay = parseInt(notice.dataset.delay, 10);
+    textEl.replaceChildren(
+        document.createTextNode('Auto-stop after '),
+        createStrong('ServerAutoOffTime', Number.isInteger(delay) ? formatDuration(delay) : '—'),
+        document.createTextNode(' with no players online.'),
+    );
+}
+
+function createStrong(id, text) {
+    const strong = document.createElement('strong');
+    strong.id = id;
+    strong.textContent = text;
+    return strong;
+}
+
+function refreshRelativeTimestamps() {
+    for (const el of document.querySelectorAll('.last-seen[data-timestamp]')) {
+        const ts = Number(el.dataset.timestamp);
+        if (Number.isFinite(ts)) el.textContent = formatTimestamp(ts);
+    }
+}
+
+function clearFeedbackTimer(el) {
+    const existing = feedbackTimers.get(el);
+    if (!existing) return;
+
+    clearTimeout(existing);
+    feedbackTimers.delete(el);
+}
+
+function setFeedback(id, message, tone = 'warning') {
+    const el = byId(id);
+    if (!el) return;
+
+    clearFeedbackTimer(el);
+    if (!message) {
+        el.replaceChildren();
+        delete el.dataset.tone;
+        return;
+    }
+
+    el.dataset.tone = tone;
+    const text = document.createElement('span');
+    text.className = 'feedback-text';
+    text.textContent = message;
+
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.className = 'feedback-dismiss';
+    dismiss.setAttribute('aria-label', 'Dismiss message');
+    dismiss.textContent = '×';
+    dismiss.addEventListener('click', () => setFeedback(id, ''));
+    el.replaceChildren(text, dismiss);
+
+    if (tone === 'success') {
+        feedbackTimers.set(el, setTimeout(() => setFeedback(id, ''), 5000));
+    }
+}
+
+function buildRosterList(data) {
     const banned = new Set(data.banned_players || []);
     const players = (data.players || []).map(player => ({ ...player, banned: banned.has(player.steam_id) }));
     const known = new Set(players.map(player => player.steam_id));
     for (const id of banned) {
-        if (!known.has(id)) players.push({ steam_id: id, name: id, level: 'N/A', currently_online: false, banned: true });
+        if (!known.has(id)) {
+            players.push({ steam_id: id, name: id, level: 'N/A', currently_online: false, banned: true });
+        }
     }
-    players.sort((a, b) =>
+    return players.sort((a, b) =>
         Number(b.currently_online) - Number(a.currently_online) ||
         Number(a.banned) - Number(b.banned) ||
         (parseInt(b.level, 10) || 0) - (parseInt(a.level, 10) || 0) ||
         a.name.localeCompare(b.name));
+}
+
+function filterPlayers(players) {
+    const query = searchQuery.trim().toLowerCase();
+    return players.filter(player => {
+        const state = player.banned ? 'banned' : player.currently_online ? 'online' : 'offline';
+        if (activeFilter !== 'all' && state !== activeFilter) return false;
+
+        if (!query) return true;
+
+        return player.name.toLowerCase().includes(query) || player.steam_id.toLowerCase().includes(query);
+    });
+}
+
+function createPlayersTable() {
+    const table = document.createElement('table');
+    table.className = 'players-table';
+    table.setAttribute('role', 'table');
+    table.setAttribute('aria-labelledby', 'rosterTitle');
+    table.innerHTML = `<thead role="rowgroup"><tr role="row">
+        <th scope="col" role="columnheader">Player</th><th scope="col" role="columnheader">Level</th>
+        <th scope="col" role="columnheader">Status</th><th scope="col" role="columnheader">Actions</th>
+    </tr></thead><tbody role="rowgroup"></tbody>`;
+    return table;
+}
+
+function populatePlayerIdentity(cell, player, focused) {
+    cell.querySelector('.player-avatar').textContent = Array.from(player.name)[0]?.toUpperCase() || '?';
+    cell.querySelector('.player-display-name').textContent = player.name;
+
+    const idRow = cell.querySelector('.player-id-row');
+    if (!player.steam_id) {
+        idRow.remove();
+        return null;
+    }
+
+    const copyBtn = createCopyButton(player.steam_id, `Copy Steam ID for ${player.name}`);
+    if (player.name === player.steam_id) {
+        cell.querySelector('.player-name-line').append(copyBtn);
+        idRow.remove();
+    } else {
+        const idSpan = document.createElement('span');
+        idSpan.className = 'player-steam-id';
+        idSpan.textContent = player.steam_id;
+        idSpan.title = player.steam_id;
+        idRow.append(idSpan, copyBtn);
+    }
+    return focused?.dataset.copyId === player.steam_id ? copyBtn : null;
+}
+
+function appendPlayerRow(tbody, player, focused) {
+    const row = tbody.insertRow();
+    const status = player.banned ? 'Banned' : player.currently_online ? 'Online' : 'Offline';
+    const state = status.toLowerCase();
+    row.className = `player-row ${state}`;
+    row.setAttribute('role', 'row');
+    row.innerHTML = `<td class="player-name" role="cell"><div class="player-identity"><span class="player-avatar" aria-hidden="true"></span><div class="player-meta"><span class="player-name-line"><span class="player-display-name"></span></span><span class="player-id-row"></span></div></div></td>
+        <td class="player-level" role="cell"></td>
+        <td class="player-status" role="cell"><span class="status-pill status-${state}">${status}</span></td>
+        <td class="player-actions" role="cell"><div></div></td>`;
+
+    const [identity, level, statusCell, actions] = row.cells;
+    let focusTarget = populatePlayerIdentity(identity, player, focused);
+    level.textContent = player.level === 'N/A' ? '—' : `LVL ${player.level}`;
+
+    if (state === 'offline' && player.last_online) {
+        const seen = document.createElement('small');
+        seen.className = 'last-seen';
+        seen.dataset.timestamp = String(player.last_online);
+        seen.textContent = formatTimestamp(player.last_online);
+        statusCell.append(seen);
+    }
+
+    const allowed = player.banned ? ['Unban'] : player.currently_online ? ['Kick', 'Ban'] : ['Ban'];
+    for (const action of allowed) {
+        const button = playerActionButton(action, player);
+        actions.firstElementChild.append(button);
+        if (focused?.dataset.player === button.dataset.player && focused.dataset.action === action) {
+            focusTarget = button;
+        }
+    }
+    return focusTarget;
+}
+
+function renderEmptyRoster(hasAnyPlayers, stopped, playerData) {
+    const empty = document.createElement('p');
+    empty.className = 'empty-roster';
+    if (hasAnyPlayers) {
+        empty.textContent = 'No players match your filter.';
+    } else if (stopped || playerData === 'ok') {
+        empty.textContent = 'No players found';
+    } else {
+        empty.textContent = playerData === 'unavailable'
+            ? 'Player data unavailable'
+            : 'Waiting for player data…';
+    }
+    return empty;
+}
+
+function updatePlayerInfoUI(data) {
+    const roster = byId('playersInfo');
+    const playerData = data.playerData || 'unknown';
+    const stopped = data.state === 'STOPPED';
+
+    byId('onlineCount').textContent = stopped
+        ? '0 online'
+        : playerData === 'ok' && Number.isInteger(data.playerCount)
+            ? `${data.playerCount} online`
+            : '— online';
+    byId('playerDataStatus').textContent = playerData === 'unavailable'
+        ? 'Player data unavailable - showing last known roster'
+        : 'Player data not available yet';
+    setVisible('playerDataStatus', !stopped && playerData !== 'ok');
+
+    const allPlayers = buildRosterList(data);
+    setVisible('rosterToolbar', allPlayers.length > 0);
+    const players = filterPlayers(allPlayers);
 
     // Preserve the focused control across roster refreshes.
     const focused = roster.contains(document.activeElement) ? document.activeElement : null;
-    let replacementFocus;
+    let replacementFocus = null;
     if (players.length) {
-        const table = document.createElement('table');
-        table.className = 'players-table';
-        table.setAttribute('role', 'table');
-        table.setAttribute('aria-labelledby', 'rosterTitle');
-        table.innerHTML = `<thead role="rowgroup"><tr role="row">
-            <th scope="col" role="columnheader">Player</th><th scope="col" role="columnheader">Level</th>
-            <th scope="col" role="columnheader">Status</th><th scope="col" role="columnheader">Actions</th>
-        </tr></thead><tbody role="rowgroup"></tbody>`;
-
+        const table = createPlayersTable();
         for (const player of players) {
-            const row = table.tBodies[0].insertRow();
-            const status = player.banned ? 'Banned' : player.currently_online ? 'Online' : 'Offline';
-            const state = status.toLowerCase();
-            row.className = `player-row ${state}`;
-            row.setAttribute('role', 'row');
-            row.innerHTML = `<td class="player-name" role="cell"><div class="player-identity"><span class="player-avatar" aria-hidden="true"></span><span></span></div></td>
-                <td class="player-level" role="cell"></td>
-                <td class="player-status" role="cell"><span class="status-pill status-${state}">${status}</span></td>
-                <td class="player-actions" role="cell"><div></div></td>`;
-            const [identity, level, statusCell, actions] = row.cells;
-            identity.querySelector('.player-avatar').textContent = Array.from(player.name)[0]?.toUpperCase() || '?';
-            identity.querySelector('.player-identity > :last-child').textContent = player.name;
-            level.textContent = player.level === 'N/A' ? '—' : `LVL ${player.level}`;
-            if (state === 'offline' && player.last_online) {
-                const seen = document.createElement('small');
-                seen.className = 'last-seen';
-                seen.textContent = formatTimestamp(player.last_online);
-                statusCell.append(seen);
-            }
-            const allowed = player.banned ? ['Unban'] : player.currently_online ? ['Kick', 'Ban'] : ['Ban'];
-            for (const action of allowed) {
-                const button = playerActionButton(action, player);
-                actions.firstElementChild.append(button);
-                if (focused?.dataset.player === button.dataset.player && focused.textContent === action) {
-                    replacementFocus = button;
-                }
-            }
+            replacementFocus = appendPlayerRow(table.tBodies[0], player, focused) || replacementFocus;
         }
         roster.replaceChildren(table);
     } else {
-        const empty = document.createElement('p');
-        empty.className = 'empty-roster';
-        empty.textContent = stopped || playerData === 'ok' ? 'No players found' :
-            playerData === 'unavailable' ? 'Player data unavailable' : 'Waiting for player data…';
-        roster.replaceChildren(empty);
+        roster.replaceChildren(renderEmptyRoster(allPlayers.length > 0, stopped, playerData));
     }
+
     if (focused) (replacementFocus || roster).focus({ preventScroll: true });
+}
+
+function createCopyButton(value, ariaLabel) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'copy-btn';
+    button.dataset.copyId = value;
+    button.title = ariaLabel;
+    button.setAttribute('aria-label', ariaLabel);
+    button.innerHTML = COPY_ICON_SVG;
+    button.addEventListener('click', () => copyText(value, button));
+    return button;
+}
+
+async function writeToClipboard(text) {
+    try {
+        if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text);
+            return true;
+        }
+    } catch {
+        // Fall through to execCommand for non-HTTPS LAN origins.
+    }
+
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.append(area);
+    area.select();
+    try {
+        return document.execCommand('copy');
+    } catch {
+        return false;
+    } finally {
+        area.remove();
+    }
+}
+
+function flashCopiedState(button) {
+    button.classList.add('is-copied');
+    button.innerHTML = CHECK_ICON_SVG;
+    const previousTitle = button.title;
+    button.title = 'Copied!';
+    setTimeout(() => {
+        button.classList.remove('is-copied');
+        button.innerHTML = COPY_ICON_SVG;
+        button.title = previousTitle;
+    }, 1500);
+}
+
+async function copyText(text, button) {
+    if (!text) return;
+
+    if (await writeToClipboard(text) && button) {
+        flashCopiedState(button);
+    }
 }
 
 function formatTimestamp(timestamp) {
     const seconds = Date.now() / 1000 - timestamp;
     if (!Number.isFinite(seconds)) return 'Unknown';
+
     if (seconds < 60) return 'Just now';
+
     const [unit, duration] = seconds < 3600 ? ['minute', 60] : seconds < 86400 ? ['hour', 3600] : ['day', 86400];
     const count = Math.floor(seconds / duration);
     return `${count} ${unit}${count === 1 ? '' : 's'} ago`;
@@ -150,9 +412,58 @@ function playerActionButton(action, player) {
     button.className = `${action.toLowerCase()}-btn`;
     button.textContent = action;
     button.dataset.player = player.steam_id;
+    button.dataset.action = action;
     button.setAttribute('aria-label', `${action} ${player.name}`);
-    button.addEventListener('click', () => handlePlayerAction(action, player));
+    button.addEventListener('click', () => handlePlayerAction(action, player, button));
     return button;
+}
+
+async function withButtonLoading(button, busyLabel, fn) {
+    if (!button) return fn();
+
+    if (button.disabled) return;
+
+    const labelEl = button.querySelector('.btn-label') || button;
+    const originalText = labelEl.textContent;
+    button.disabled = true;
+    button.classList.add('is-loading');
+    if (busyLabel) labelEl.textContent = busyLabel;
+    try {
+        return await fn();
+    } finally {
+        button.disabled = false;
+        button.classList.remove('is-loading');
+        labelEl.textContent = originalText;
+    }
+}
+
+function openConfirmDialog({ title, message, confirmLabel = 'Confirm', danger = false }) {
+    const dialog = byId('confirmDialog');
+    const okBtn = byId('confirmOkBtn');
+    const cancelBtn = byId('confirmCancelBtn');
+    byId('confirmTitle').textContent = title;
+    byId('confirmMessage').textContent = message;
+    okBtn.textContent = confirmLabel;
+    okBtn.className = danger ? 'btn btn-danger' : 'btn btn-primary';
+
+    return new Promise(resolve => {
+        const finish = confirmed => {
+            dialog.removeEventListener('close', onClose);
+            dialog.removeEventListener('click', onBackdropClick);
+            cancelBtn.removeEventListener('click', onCancel);
+            resolve(confirmed);
+        };
+        const onClose = () => finish(dialog.returnValue === 'confirm');
+        const onCancel = () => dialog.close('cancel');
+        const onBackdropClick = event => {
+            if (event.target === dialog) dialog.close('cancel');
+        };
+        dialog.addEventListener('close', onClose, { once: true });
+        dialog.addEventListener('click', onBackdropClick);
+        cancelBtn.addEventListener('click', onCancel);
+        dialog.returnValue = '';
+        dialog.showModal();
+    });
 }
 
 async function postAction(path, fields) {
@@ -164,50 +475,103 @@ async function postAction(path, fields) {
         window.location.href = '/login?redirect=' + encodeURIComponent(window.location.pathname);
         return null;
     }
+
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
     return response.json();
 }
 
-async function handleServerAction(action) {
-    const feedback = byId('actionFeedback');
-    feedback.textContent = '';
-    try {
-        const result = await postAction('/action', { action });
-        if (result) applySnapshot(result.data);
-    } catch (error) {
-        console.error('Server request failed:', error);
-        feedback.textContent = 'Could not complete the server request. Try again.';
+async function handleServerAction(action, button = null) {
+    setFeedback('actionFeedback', '');
+    await withButtonLoading(button, SERVER_BUSY_LABELS[action], async () => {
+        try {
+            const result = await postAction('/action', { action });
+            if (result) applySnapshot(result.data, result.autoStopDelay);
+        } catch (error) {
+            console.error('Server request failed:', error);
+            setFeedback('actionFeedback', 'Could not complete the server request. Try again.', 'error');
+        }
+    });
+}
+
+async function confirmAndHandleServerAction(action, button = null) {
+    const confirmed = await openConfirmDialog({
+        title: 'Stop server?',
+        message: 'Are you sure you want to stop the Palworld server? Connected players will be disconnected.',
+        confirmLabel: 'Stop Server',
+        danger: true,
+    });
+    if (!confirmed) return;
+
+    await handleServerAction(action, button);
+}
+
+function reportModerationResult(action, player, result) {
+    if (result.success) {
+        setFeedback('moderationFeedback', `${player.name} was ${COMPLETED_VERBS[action]}.`, 'success');
+        return;
     }
+
+    const detail = result.message ? ` ${result.message}` : '';
+    setFeedback('moderationFeedback', `Failed to ${action.toLowerCase()} ${player.name}.${detail}`, 'error');
 }
 
-function confirmAndHandleServerAction(action) {
-    if (confirm('Are you sure you want to stop the server?')) handleServerAction(action);
-}
-
-async function handlePlayerAction(action, player) {
+async function handlePlayerAction(action, player, button = null) {
     const verb = action.toLowerCase();
-    const consequence = action === 'Ban' ? '\n\nThis will kick them immediately and prevent them from rejoining.' : '';
-    if (!confirm(`Are you sure you want to ${verb} ${player.name}?${consequence}`)) return;
-    const feedback = byId('moderationFeedback');
-    feedback.textContent = '';
-    try {
-        const result = await postAction(`/${verb}`, { steam_id: player.steam_id });
-        if (!result) return;
-        applySnapshot(result.data);
-        const completed = { Kick: 'kicked', Ban: 'banned', Unban: 'unbanned' };
-        feedback.textContent = result.success ? `${player.name} was ${completed[action]}.` :
-            `Failed to ${verb} ${player.name}. ${result.message || ''}`.trim();
-    } catch (error) {
-        console.error(`Could not ${verb} player:`, error);
-        feedback.textContent = `Could not ${verb} ${player.name}. Try again.`;
+    const consequence = action === 'Ban'
+        ? '\n\nThis will kick them immediately and prevent them from rejoining.'
+        : '';
+    const confirmed = await openConfirmDialog({
+        title: `${action} ${player.name}?`,
+        message: `Are you sure you want to ${verb} ${player.name}?${consequence}`,
+        confirmLabel: action,
+        danger: action !== 'Unban',
+    });
+    if (!confirmed) return;
+
+    setFeedback('moderationFeedback', '');
+    await withButtonLoading(button, PLAYER_BUSY_LABELS[action], async () => {
+        try {
+            const result = await postAction(`/${verb}`, { steam_id: player.steam_id });
+            if (!result) return;
+
+            applySnapshot(result.data, result.autoStopDelay);
+            reportModerationResult(action, player, result);
+        } catch (error) {
+            console.error(`Could not ${verb} player:`, error);
+            setFeedback('moderationFeedback', `Could not ${verb} ${player.name}. Try again.`, 'error');
+        }
+    });
+}
+
+function initRosterControls() {
+    for (const chip of document.querySelectorAll('.filter-chip')) {
+        chip.addEventListener('click', () => {
+            activeFilter = chip.dataset.filter || 'all';
+            for (const other of document.querySelectorAll('.filter-chip')) {
+                other.setAttribute('aria-pressed', String(other === chip));
+            }
+            if (latestSnapshot) updatePlayerInfoUI(latestSnapshot);
+        });
+    }
+
+    const search = byId('playerSearch');
+    if (search) {
+        search.addEventListener('input', () => {
+            searchQuery = search.value;
+            if (latestSnapshot) updatePlayerInfoUI(latestSnapshot);
+        });
+    }
+
+    for (const button of document.querySelectorAll('.copy-btn[data-copy-target]')) {
+        button.addEventListener('click', () => {
+            const target = byId(button.dataset.copyTarget);
+            if (target) copyText(target.textContent.trim(), button);
+        });
     }
 }
 
-document.addEventListener('DOMContentLoaded', () => {
-    initThemeButton();
-    const streamStatus = byId('streamStatus');
-    if (!streamStatus) return;
-    handleServerAction('getStatus');
+function initLiveStream(streamStatus) {
     const stream = new EventSource('/stream');
     stream.onopen = () => {
         // A restarted controller can start revisions over.
@@ -215,7 +579,8 @@ document.addEventListener('DOMContentLoaded', () => {
     };
     stream.onmessage = event => {
         try {
-            applySnapshot(JSON.parse(event.data).data);
+            const payload = JSON.parse(event.data);
+            applySnapshot(payload.data, payload.autoStopDelay);
             if (streamStatus.dataset.connection !== 'live') {
                 streamStatus.dataset.connection = 'live';
                 streamStatus.textContent = 'Connected';
@@ -232,4 +597,16 @@ document.addEventListener('DOMContentLoaded', () => {
             streamStatus.textContent = 'Reconnecting';
         }
     };
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    initThemeButton();
+    const streamStatus = byId('streamStatus');
+    if (!streamStatus) return;
+
+    initRosterControls();
+    handleServerAction('getStatus');
+    initLiveStream(streamStatus);
+    setInterval(updateLiveCounters, 1000);
+    setInterval(refreshRelativeTimestamps, 30000);
 });

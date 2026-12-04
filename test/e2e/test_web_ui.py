@@ -48,6 +48,13 @@ def _wait_for_status(page: Page, on: bool, timeout: float = 180.0):
     )
 
 
+def _confirm_dialog(page: Page):
+    """Confirm the in-page confirmation dialog."""
+    confirm_btn = page.locator("#confirmOkBtn")
+    expect(confirm_btn).to_be_visible(timeout=5000)
+    confirm_btn.click(timeout=5000)
+
+
 @pytest.fixture
 def page():
     """Launch a browser page for the e2e test."""
@@ -58,21 +65,6 @@ def page():
         )
         context = browser.new_context()
         pg = context.new_page()
-
-        # In headless Chromium, native confirm() in onclick handlers blocks
-        # even when window.confirm is overridden, and page.on("dialog")
-        # accept() doesn't propagate the return value back to JS. Patch
-        # script.js to bypass the confirm guard.
-        def _bypass_confirm(route):
-            body = route.fetch().body().decode()
-            body = body.replace(
-                "if (confirm('Are you sure you want to stop the server?'))",
-                "if (true)",
-            )
-            route.fulfill(body=body, content_type="application/javascript")
-
-        pg.route("**/script.js", _bypass_confirm)
-        pg.on("dialog", lambda dialog: dialog.accept())
         yield pg
         # Navigate to about:blank first to cancel any pending fetch/XHR
         # requests (e.g. a stopServer action stuck in the Flask handler).
@@ -126,6 +118,7 @@ def test_server_lifecycle(logged_in_page):
     _refresh_status(logged_in_page)
     if _server_is_on(logged_in_page):
         logged_in_page.locator("#offBtn").click(timeout=10000)
+        _confirm_dialog(logged_in_page)
         logged_in_page.wait_for_selector(
             ".status-off:not([style*='display: none'])", timeout=30000
         )
@@ -142,6 +135,7 @@ def test_server_lifecycle(logged_in_page):
     # Stop the server.  Short timeout — the SSE /stream connection
     # keeps the page from ever reaching "stable".
     logged_in_page.locator("#offBtn").click(timeout=10000)
+    _confirm_dialog(logged_in_page)
     logged_in_page.wait_for_selector(
         ".status-off:not([style*='display: none'])", timeout=60000
     )
@@ -155,6 +149,7 @@ def test_player_management(logged_in_page):
     _refresh_status(logged_in_page)
     if _server_is_on(logged_in_page):
         logged_in_page.locator("#offBtn").click(timeout=10000)
+        _confirm_dialog(logged_in_page)
         logged_in_page.wait_for_selector(
             ".status-off:not([style*='display: none'])", timeout=30000
         )
@@ -169,12 +164,14 @@ def test_player_management(logged_in_page):
 
     # Kick TestPlayer1.
     logged_in_page.get_by_role("button", name="Kick TestPlayer1").click(timeout=5000)
+    _confirm_dialog(logged_in_page)
     # Wait for the next poll cycle to pick up the change.
     expect(logged_in_page.locator(".status-online")).to_have_count(2, timeout=30000)
 
     # Ban TestPlayer2 and confirm the ban reaches the server's banlist.
     player_row = logged_in_page.get_by_role("row").filter(has_text="TestPlayer2")
     player_row.locator(".ban-btn").click(timeout=5000)
+    _confirm_dialog(logged_in_page)
     expect(logged_in_page.locator(".status-online")).to_have_count(1, timeout=30000)
     expect(player_row.locator(".status-banned")).to_have_count(1, timeout=30000)
     banlist = Path(__file__).resolve().parents[2] / "banlist.txt"
@@ -182,10 +179,12 @@ def test_player_management(logged_in_page):
 
     # Unban TestPlayer2 and confirm the ban is removed from the banlist.
     player_row.locator(".unban-btn").click(timeout=5000)
+    _confirm_dialog(logged_in_page)
     expect(player_row.locator(".status-banned")).to_have_count(0, timeout=30000)
     assert "steam_002" not in banlist.read_text(encoding="utf-8")
 
     logged_in_page.locator("#offBtn").click(timeout=5000)
+    _confirm_dialog(logged_in_page)
     logged_in_page.wait_for_selector(
         ".status-off:not([style*='display: none'])", timeout=60000
     )

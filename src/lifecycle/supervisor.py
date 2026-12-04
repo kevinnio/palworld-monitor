@@ -71,6 +71,7 @@ class Supervisor:
         self._telemetry_due_at: Optional[float] = None
         self._telemetry_seq = 0
         self._server_version: Optional[str] = None
+        self._server_name: Optional[str] = None
         self._uptime_seconds: Optional[int] = None
 
     # ------------------------------------------------------------------
@@ -92,6 +93,12 @@ class Supervisor:
         with self._state_lock:
             return self._auto_stop.deadline
 
+    def _auto_stop_remaining_locked(self) -> Optional[int]:
+        if self._state != LifecycleState.RUNNING or self._auto_stop.deadline is None:
+            return None
+
+        return max(0, round(self._auto_stop.deadline - self._clock()))
+
     def get_snapshot(self) -> dict:
         """One consistent view of lifecycle, roster and server telemetry."""
         with self._state_lock:
@@ -102,8 +109,10 @@ class Supervisor:
                 "playerCount": self.player_manager.get_player_count(),
                 "players": self.player_manager.get_all_players(),
                 "banned_players": list(self.banlist_manager.get_banned_players()),
+                "palServerName": self._server_name,
                 "palServerVersion": self._server_version,
                 "uptimeSeconds": self._uptime_seconds,
+                "autoStopRemainingSeconds": self._auto_stop_remaining_locked(),
             }
 
     # ------------------------------------------------------------------
@@ -432,14 +441,19 @@ class Supervisor:
                 or not self._identity.matches(request.identity)
             ):
                 return []
+
             self._telemetry_due_at = self._clock() + 30
             version = sample.version or self._server_version
-            if (version, sample.uptime_seconds) == (
+            server_name = sample.server_name or self._server_name
+            if (version, server_name, sample.uptime_seconds) == (
                 self._server_version,
+                self._server_name,
                 self._uptime_seconds,
             ):
                 return []
+
             self._server_version = version
+            self._server_name = server_name
             self._uptime_seconds = sample.uptime_seconds
         self._publish_status(LifecycleState.RUNNING, request.generation)
         return []
@@ -509,6 +523,7 @@ class Supervisor:
             self._auto_stop = auto_stop.AutoStopState()
             self.last_server_started_time = self._clock()
             self._server_version = None
+            self._server_name = None
             self._uptime_seconds = None
             self._telemetry_due_at = (
                 self.last_server_started_time if self._telemetry_enabled else None
@@ -541,6 +556,7 @@ class Supervisor:
             self._poll_inflight = False
             self.player_manager.mark_all_offline()
             self._server_version = None
+            self._server_name = None
             self._uptime_seconds = None
             self._telemetry_due_at = None
             generation = self._generation

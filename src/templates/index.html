@@ -13,7 +13,10 @@
     <section class="hero" aria-labelledby="dashboardTitle">
         <div class="hero-copy">
             <div class="hero-label">{{ icon('pulse') }} DEDICATED SERVER</div>
-            <h1 id="dashboardTitle">Dashboard</h1>
+            <div class="hero-title-row">
+                <h1 id="dashboardTitle">Dashboard</h1>
+                <p id="serverName" class="hero-subtitle"{% if not data.palServerName %} style="display: none;"{% endif %}>{{ data.palServerName or '' }}</p>
+            </div>
             <div class="hero-controls">
                 <div class="server-badge" role="status" aria-label="Server status">
                     <span id="serverStatusOn" class="status-on"{% if state != 'RUNNING' %} style="display: none;"{% endif %}>Online</span>
@@ -21,10 +24,10 @@
                     <span id="serverStateText" class="status-transitional"{% if state not in ('STARTING', 'STOPPING') %} style="display: none;"{% endif %}>{{ state|capitalize }}</span>
                 </div>
                 {% if controlServerThroughWeb %}
-                <button id="onBtn" class="btn btn-primary" {% if state != 'STOPPED' %}style="display: none;"{% endif %}
-                    onclick="handleServerAction('startServer')">{{ icon('power') }} Start Server</button>
-                <button id="offBtn" class="btn hero-btn" {% if state != 'RUNNING' %}style="display: none;"{% endif %}
-                    onclick="confirmAndHandleServerAction('stopServer')">{{ icon('power') }} Stop Server</button>
+                <button id="onBtn" class="btn btn-primary" type="button" {% if state != 'STOPPED' %}style="display: none;"{% endif %}
+                    onclick="handleServerAction('startServer', this)">{{ icon('power') }} <span class="btn-label">Start Server</span></button>
+                <button id="offBtn" class="btn hero-btn" type="button" {% if state != 'RUNNING' %}style="display: none;"{% endif %}
+                    onclick="confirmAndHandleServerAction('stopServer', this)">{{ icon('power') }} <span class="btn-label">Stop Server</span></button>
                 {% endif %}
             </div>
         </div>
@@ -40,8 +43,20 @@
                 <h2 class="panel-title" id="rosterTitle">Player roster</h2>
                 <span class="count-label" id="onlineCount">— online</span>
             </div>
+            <div id="rosterToolbar" class="roster-toolbar" style="display: none;">
+                <div class="filter-group" role="group" aria-label="Filter players by status">
+                    <button type="button" class="filter-chip" data-filter="all" aria-pressed="true">All</button>
+                    <button type="button" class="filter-chip" data-filter="online" aria-pressed="false">Online</button>
+                    <button type="button" class="filter-chip" data-filter="offline" aria-pressed="false">Offline</button>
+                    <button type="button" class="filter-chip" data-filter="banned" aria-pressed="false">Banned</button>
+                </div>
+                <label class="search-field">
+                    {{ icon('search') }}
+                    <input id="playerSearch" type="search" placeholder="Search name or Steam ID…" aria-label="Search players by name or Steam ID" autocomplete="off">
+                </label>
+            </div>
             <p id="playerDataStatus" class="player-data-status" role="status" style="display: none;"></p>
-            <p id="moderationFeedback" class="action-feedback" role="status"></p>
+            <div id="moderationFeedback" class="action-feedback" role="status" aria-live="polite"></div>
             <div id="playersInfo" tabindex="-1"><p class="empty-roster">Loading player roster…</p></div>
         </section>
 
@@ -55,20 +70,28 @@
                     <div><dt>Live updates</dt><dd id="streamStatus" data-connection="pending" role="status">Connecting</dd></div>
                     <div><dt>Last updated</dt><dd id="lastUpdatedText">—</dd></div>
                     {% if showServerIPAddress %}
-                    <div><dt>Server IP</dt><dd id="IP">{{ data.IPAddress }}</dd></div>
+                    <div>
+                        <dt>Game address</dt>
+                        <dd class="copyable-value">
+                            <span id="IP">{{ data.IPAddress }}</span>
+                            {% if data.IPAddress and data.IPAddress not in ('Unknown', 'unknown') %}
+                            <button type="button" class="copy-btn" data-copy-target="IP" aria-label="Copy game address" title="Copy game address">{{ icon('copy') }}</button>
+                            {% endif %}
+                        </dd>
+                    </div>
                     {% endif %}
                     <div><dt>PalServer version</dt><dd id="palServerVersion">{{ data.palServerVersion or '—' }}</dd></div>
-                    <div><dt>Uptime</dt><dd id="uptime">{% if data.uptimeSeconds is defined and data.uptimeSeconds is not none %}{{ data.uptimeSeconds }}s{% else %}—{% endif %}</dd></div>
+                    <div><dt>Uptime</dt><dd id="uptime">{{ data.uptimeSeconds | duration }}</dd></div>
                     <div><dt>Monitor version</dt><dd id="monitorVersion">{{ monitor_version or '—' }}</dd></div>
                 </dl>
-                {% if controlServerThroughWeb %}
-                <button id="getStatusBtn" class="btn refresh-btn" title="Refresh server status and player information"
-                    onclick="handleServerAction('getStatus')">{{ icon('refresh') }} Update Server Status</button>
-                {% endif %}
-                <p id="actionFeedback" class="action-feedback" role="status"></p>
+                <button id="getStatusBtn" class="btn refresh-btn" type="button" title="Refresh server status and player information"
+                    onclick="handleServerAction('getStatus', this)">{{ icon('refresh') }} <span class="btn-label">Refresh Status</span></button>
+                <div id="actionFeedback" class="action-feedback" role="status" aria-live="polite"></div>
                 {% if autoStopEnabled %}
-                <p id="autoStopNotice" class="auto-stop"{% if state != 'RUNNING' %} style="display: none;"{% endif %}>
-                    {{ icon('timer') }} <span>Auto-stop after <strong id="ServerAutoOffTime">{{ autoStopDelay }}</strong> seconds with no players online.</span>
+                {% set auto_stop_active = data.autoStopRemainingSeconds is defined and data.autoStopRemainingSeconds is not none %}
+                <p id="autoStopNotice" class="auto-stop" data-delay="{{ autoStopDelay }}"{% if auto_stop_active %} data-active="true"{% endif %}{% if state != 'RUNNING' %} style="display: none;"{% endif %}>
+                    {{ icon('timer') }}
+                    <span id="autoStopText">{% if auto_stop_active %}Auto-stopping in <strong id="ServerAutoOffTime">{{ data.autoStopRemainingSeconds | duration }}</strong> (no players online).{% else %}Auto-stop after <strong id="ServerAutoOffTime">{{ autoStopDelay | duration }}</strong> with no players online.{% endif %}</span>
                 </p>
                 {% endif %}
                 <div class="bug-report-row">{{ report_bug_link(bug_report_url) }}</div>
@@ -76,4 +99,15 @@
         </aside>
     </div>
 </main>
+
+<dialog id="confirmDialog" class="confirm-dialog" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
+    <form method="dialog" class="confirm-card">
+        <h2 id="confirmTitle" class="confirm-title">Confirm action</h2>
+        <p id="confirmMessage" class="confirm-message"></p>
+        <div class="confirm-actions">
+            <button type="button" id="confirmCancelBtn" class="btn">Cancel</button>
+            <button type="submit" id="confirmOkBtn" class="btn btn-primary" value="confirm">Confirm</button>
+        </div>
+    </form>
+</dialog>
 {% endblock %}

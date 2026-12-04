@@ -169,9 +169,12 @@ class TestSupervisor:
         env.clock.advance(1)
         retry = telemetry_request()
         assert retry.needs_version
-        supervisor.handle(TelemetrySample(retry, "v1.0.4", 0))
+        supervisor.handle(
+            TelemetrySample(retry, "v1.0.4", 0, server_name="Palpagos Island")
+        )
         snapshot = supervisor.get_snapshot()
         assert snapshot["palServerVersion"] == "v1.0.4"
+        assert snapshot["palServerName"] == "Palpagos Island"
         assert snapshot["uptimeSeconds"] == 0
         assert (
             events_of(env, Event.SERVER_STATUS)[-1]["revision"] == snapshot["revision"]
@@ -182,6 +185,7 @@ class TestSupervisor:
         assert not refresh.needs_version
         supervisor.handle(TelemetrySample(refresh, None, None))
         assert supervisor.get_snapshot()["palServerVersion"] == "v1.0.4"
+        assert supervisor.get_snapshot()["palServerName"] == "Palpagos Island"
         assert supervisor.get_snapshot()["uptimeSeconds"] is None
 
         env.clock.advance(30)
@@ -190,14 +194,42 @@ class TestSupervisor:
         stopped = env.pm.terminate_process(stop.identity)
         supervisor.handle(StopResult(stop.generation, stop.identity, stopped))
         assert supervisor.get_snapshot()["palServerVersion"] is None
+        assert supervisor.get_snapshot()["palServerName"] is None
         assert supervisor.get_snapshot()["uptimeSeconds"] is None
 
         launch = supervisor.handle(StartCommand())[0]
         supervisor.handle(LaunchResult(launch.generation, ProcessIdentity(2001, 20.0)))
-        supervisor.handle(TelemetrySample(late, "v1.0.4", 90))
+        supervisor.handle(
+            TelemetrySample(late, "v1.0.4", 90, server_name="Palpagos Island")
+        )
         assert supervisor.get_snapshot()["palServerVersion"] is None
+        assert supervisor.get_snapshot()["palServerName"] is None
         assert supervisor.get_snapshot()["uptimeSeconds"] is None
         assert telemetry_request().needs_version
+
+    def test_snapshot_reports_auto_stop_countdown_only_while_empty(
+        self, env, mock_settings
+    ):
+        mock_settings.autoStop = True
+        mock_settings.autoStopDelay = 120
+        identity = start_running(env)
+        generation = env.supervisor.generation
+
+        assert env.supervisor.get_snapshot()["autoStopRemainingSeconds"] is None
+
+        # Past the 30s startup guard, an empty roster arms the countdown.
+        env.clock.advance(31)
+        env.supervisor.handle(RosterSample(generation, identity, 1, []))
+        assert env.supervisor.get_snapshot()["autoStopRemainingSeconds"] == 120
+
+        env.clock.advance(45)
+        assert env.supervisor.get_snapshot()["autoStopRemainingSeconds"] == 75
+
+        # A player joining cancels the countdown.
+        env.supervisor.handle(
+            RosterSample(generation, identity, 2, [["P1", "uid1", "111", "10"]])
+        )
+        assert env.supervisor.get_snapshot()["autoStopRemainingSeconds"] is None
 
     def test_startup_reconcile_publishes_stopped_for_auto_start(self, env):
         empty = ProcessSnapshot(tracked=None, tracked_running=False, found=None)

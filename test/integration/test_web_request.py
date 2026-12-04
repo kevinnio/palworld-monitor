@@ -19,9 +19,12 @@ class TestLoginPageRendering:
         """GET /login renders the login template with no errors."""
         response = client.get("/login")
         assert response.status_code == 200
-        assert b"<title>palword-monitor</title>" in response.data
+        assert b"<title>palworld-monitor</title>" in response.data
         assert b'rel="icon" href="/static/cattiva-icon.png"' in response.data
         assert b"Admin Login" in response.data
+        assert b"theme-icon-system" in response.data
+        assert b"theme-icon-dark" in response.data
+        assert b"theme-icon-light" in response.data
 
     def test_cattiva_icon_is_served_as_png(self, client):
         response = client.get("/static/cattiva-icon.png")
@@ -84,7 +87,7 @@ class TestSuccessfulLoginFlow:
         response = auth_client.get("/")
         assert response.status_code == 200
         assert b'id="dashboardTitle">Dashboard<' in response.data
-        assert b"<title>palword-monitor</title>" in response.data
+        assert b"<title>palworld-monitor</title>" in response.data
 
 
 class TestFailedLoginFlow:
@@ -126,20 +129,24 @@ class TestFailedLoginFlow:
 class TestRememberMeCheckbox:
     """Test suite for remember me functionality."""
 
-    def test_remember_me_sets_cookie(self, client):
-        """POST with remember=on sets a cookie for 7 days."""
+    def test_remember_me_checkbox_value_sets_cookie(self, client):
+        """The rendered Remember Me checkbox value sets a remember cookie on login."""
+        login_html = client.get("/login").get_data(as_text=True)
+        checkbox_tag = login_html.split('id="remember"', 1)[1].split(">", 1)[0]
+        value = checkbox_tag.split('value="', 1)[1].split('"', 1)[0]
+        assert value == "on"
+
         response = client.post(
             "/login",
             data={
                 "username": "test_admin",
                 "password": "test_web_password",
-                "remember": "on",
+                "remember": value,
             },
             follow_redirects=False,
         )
 
         assert response.status_code == 302
-        # Check that a cookie was set for the remember functionality
         cookies = response.headers.getlist("Set-Cookie")
         remember_cookies = [c for c in cookies if "remember" in c]
         assert len(remember_cookies) > 0
@@ -164,13 +171,55 @@ class TestIndexPageRendering:
     ):
         monkeypatch.setattr("src.web_server.get_monitor_version", lambda: "v1.20")
         snapshot = web_app_factory.palworld_controller.get_snapshot.return_value
-        snapshot.update(state="RUNNING", palServerVersion="v1.0.4", uptimeSeconds=0)
+        snapshot.update(
+            state="RUNNING",
+            palServerName="Palpagos Dedicated",
+            palServerVersion="v1.0.4",
+            uptimeSeconds=0,
+        )
 
         html = auth_client.get("/").get_data(as_text=True)
 
         assert '<dt>PalServer version</dt><dd id="palServerVersion">v1.0.4</dd>' in html
         assert '<dt>Monitor version</dt><dd id="monitorVersion">v1.20</dd>' in html
         assert '<dt>Uptime</dt><dd id="uptime">0s</dd>' in html
+        assert 'id="serverName" class="hero-subtitle">Palpagos Dedicated</p>' in html
+
+    def test_ssr_formats_uptime_and_auto_stop_countdown(
+        self, auth_client, web_app_factory, mock_settings
+    ):
+        mock_settings.autoStop = True
+        mock_settings.autoStopDelay = 600
+        snapshot = dict(web_app_factory.palworld_controller.get_snapshot.return_value)
+        snapshot.update(
+            state="RUNNING", uptimeSeconds=4325, autoStopRemainingSeconds=75
+        )
+        web_app_factory.palworld_controller.get_snapshot.return_value = snapshot
+
+        html = auth_client.get("/").get_data(as_text=True)
+
+        assert '<dt>Uptime</dt><dd id="uptime">1h 12m 5s</dd>' in html
+        assert 'data-active="true"' in html
+        assert 'Auto-stopping in <strong id="ServerAutoOffTime">1m 15s</strong>' in html
+
+        snapshot["autoStopRemainingSeconds"] = None
+        html_idle = auth_client.get("/").get_data(as_text=True)
+        assert (
+            'Auto-stop after <strong id="ServerAutoOffTime">10m</strong>' in html_idle
+        )
+
+    def test_server_ip_uses_game_port_and_includes_copy_button(
+        self, auth_client, mock_settings
+    ):
+        mock_settings.showServerIPAddress = True
+        mock_settings.palworldServerPort = 8211
+        mock_settings.webServerPort = 8213
+
+        html = auth_client.get("/").get_data(as_text=True)
+
+        assert f":{mock_settings.palworldServerPort}</span>" in html
+        assert f":{mock_settings.webServerPort}</span>" not in html
+        assert 'data-copy-target="IP"' in html
 
     @pytest.mark.parametrize(
         "enabled,running", [(False, False), (False, True), (True, False), (True, True)]
@@ -236,6 +285,10 @@ class TestIndexPageRendering:
 
         assert 'id="onBtn"' not in html
         assert 'id="offBtn"' not in html
+        # Refresh Status is read-only and stays available.
+        assert 'id="getStatusBtn"' in html
+        assert 'id="confirmDialog"' in html
+        assert 'id="playerSearch"' in html
 
     @staticmethod
     def _tag(html, element_id):

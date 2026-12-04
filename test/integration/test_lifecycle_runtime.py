@@ -89,7 +89,7 @@ class TestLifecycleRuntime:
             release.wait(5)
             return 90
 
-        client.get_server_version = lambda: "v1.0.4"
+        client.get_server_info = lambda: ("v1.0.4", "Palpagos")
         client.get_server_uptime = get_server_uptime
         pm.found = ProcessIdentity(1001, 10.0)
         pm.alive.add(pm.found.pid)
@@ -103,6 +103,7 @@ class TestLifecycleRuntime:
             release.set()
         wait_until(lambda: supervisor.get_snapshot()["uptimeSeconds"] == 90)
         assert supervisor.get_snapshot()["palServerVersion"] == "v1.0.4"
+        assert supervisor.get_snapshot()["palServerName"] == "Palpagos"
         runtime.close()
         assert not any(t.name == "palworld-telemetry" for t in threading.enumerate())
 

@@ -18,7 +18,7 @@ Run these every QA pass.
 | H7 | bans | Unban a player | Unban TestPlayer2 | Inline success message; row returns to offline/normal actions; banned list no longer contains the ID |
 | H8 | lifecycle/web | Stop from the dashboard | Click Stop Server | Stopping appears, then Offline; tracked players are offline; Start visible, Stop hidden |
 | H9 | lifecycle | Restart | Start again after stop | STARTING then RUNNING; fresh roster; no ghost players from the previous generation |
-| H10 | auto-stop UI | Notice visibility | Run once with autoStop disabled and once enabled | Disabled: no notice. Enabled + RUNNING: notice visible. Enabled + STARTING/STOPPING/STOPPED: hidden |
+| H10 | auto-stop UI | Notice visibility | Run once with autoStop disabled and once enabled | Disabled: no notice. Enabled + RUNNING: notice visible with formatted delay and live countdown when empty. Enabled + STARTING/STOPPING/STOPPED: hidden |
 
 ## Edge cases
 
@@ -52,11 +52,13 @@ Run the ones matching changed areas, plus at least two unrelated ones.
 | E24 | players | Player tracking disabled | Variant `playerTracking: false`; seed `banlist.txt` next to the dummy; start a dummy reporting players; open `/`; check `/banned`; ban one live ID through the page fetch path | `playerData=ok` but `players` stays empty and `playerCount` is 0 while the server reports players; the only rows are the seeded banlist IDs, shown by Steam ID with Unban; `data/players.json` holds no players; `/banned` lists the seed; the ban succeeds and the banlist gains the ID |
 | E25 | web | Web UI disabled runs headless | Variant `web.enabled: false`, `autoStart: true`; start the app; request `http://localhost:8213/`; send `09 08 00` to UDP 8211; read `<app-dir>/logs/palworld-monitor.log`; stop with Ctrl-C | Port 8213 refuses connections; no "Web admin UI" link and no "Web server start" line, but a "monitoring headless" line appears and the process keeps running; the UDP probe is received and starts the server (log reaches RUNNING); Ctrl-C logs "Stopping Palworld Monitor.", releases the game port and exits without a traceback |
 | E26 | web/layout | Phone and desktop layouts | Open login and a populated dashboard at 320–390 px and at desktop width; include a long player name and a ban-only Steam ID | Login and dashboard fit without sideways scrolling; mobile roster cards retain visible labels and reachable moderation controls; desktop shows a table beside server details |
-| E27 | web/theme | Shared color preference | Cycle System, Dark and Light; navigate between login and dashboard; reload; change system appearance | Manual overrides carry across both pages and reloads; System follows device appearance |
+| E27 | web/theme | Shared color preference | Cycle System, Dark and Light; navigate between login and dashboard; reload; change system appearance | Manual overrides carry across both pages and reloads; System follows device appearance; toggle icon changes distinctly per mode (monitor/moon/sun) |
 | E28 | web/SSE | Connection indicator and roster focus | Focus a moderation button and receive a fresh snapshot; interrupt and restore the stream | Focus stays on the equivalent button if still present; connection indicator reports loss and returns to Connected on a valid snapshot |
-| E29 | web/telemetry | Server details for the current run | Check the dashboard on a stopped server, then start, wait for REST, and restart | PalServer version comes from `/info` and uptime from `/metrics`; a new run starts with both unset, independent of the monitor version or player count |
+| E29 | web/telemetry | Server details for the current run | Check the dashboard on a stopped server, then start, wait for REST, and restart | PalServer name (hero) and version come from `/info` and uptime from `/metrics`; uptime renders formatted without raw-seconds SSR flash and ticks live; a new run starts with all unset, independent of the monitor version or player count |
 | E30 | telemetry/build | Monitor version | Open builds from a tagged and an untagged commit without Git on the host | Monitor version shows the build's exact release tag, otherwise its short commit hash |
 | E31 | web/reporting | Bug report links | Inspect Report a bug on login and under Server details; check the README and the issue template | Both app links target the repository's `bug_report.yml` form in a new tab and send only the monitor version when known; the README links to the same form without a version; the form makes diagnostics optional and warns that reports are public |
+| E32 | web/UI | Confirmation modal, busy states, and feedback banners | Trigger Stop Server, Kick, Ban, and Unban; cancel once and confirm once | Styled `#confirmDialog` opens (no native `window.confirm`); Cancel/Escape sends no request; Confirm shows busy button state/spinner and tone-styled dismissible feedback banner (success auto-dismisses) |
+| E33 | web/UI | Roster filtering, search, copy buttons, and game address | Filter by All/Online/Offline/Banned, search by name or Steam ID, copy a Steam ID and the Game address (when `showServerIP: true`) | Chips filter rows accurately; search filters by name or Steam ID; Game address shows the Palworld game port (not web port); copy buttons show temporary copied feedback |
 
 ## Change-sensitive map
 
@@ -65,7 +67,7 @@ When `qa_delta.py` reports an area, update and run the matching scenarios.
 | Changed area | Scenarios |
 |--------------|-----------|
 | lifecycle, process control, auto-start/auto-stop | H2–H4, H8–H10, E1–E7, E11–E15 |
-| web server, templates, static JS/CSS | H1–H10, E7, E9, E26–E29 |
+| web server, templates, static JS/CSS | H1–H10, E7, E9, E26–E29, E32–E33 |
 | server telemetry, version metadata, build spec | E13, E29–E30 |
 | bug reporting links and issue form | E31 |
 | player/ban managers, REST client | H5–H7, E5, E10, E17–E20 |

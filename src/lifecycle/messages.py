@@ -87,6 +87,7 @@ class TelemetrySample:
     request: TelemetryRequest
     version: Optional[str]
     uptime_seconds: Optional[int]
+    server_name: Optional[str] = None
 
 
 @dataclass(frozen=True)
