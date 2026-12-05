@@ -32,6 +32,7 @@ from src.setup_wizard import (
 )
 from src.web_server import WebServer
 from src.auto_start import AutoStartManager
+from src.update_check import start_update_check
 
 LOG_FILE_NAME = "palworld-monitor.log"
 LOG_FORMAT = "%(asctime)s - %(levelname)s - %(message)s"
@@ -600,6 +601,11 @@ def main():
         telemetry_enabled=settings.useWebServer,
     )
     palworld_controller.start()
+
+    # A newer release is checked once, off the startup path: a daemon thread
+    # with a short timeout, so boot never waits on the network.
+    if settings.updateCheck:
+        start_update_check()
 
     auto_start_manager = None
     if settings.autoStart:

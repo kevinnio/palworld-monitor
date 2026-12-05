@@ -77,6 +77,7 @@ def mock_settings(monkeypatch):
     mock.autoStart = True
     mock.autoStop = True
     mock.autoStopDelay = 120
+    mock.updateCheck = False
     mock.enablePlayerTracking = True
     mock.pollingRate = 5
     mock.controlServerThroughWeb = True

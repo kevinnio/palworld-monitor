@@ -65,6 +65,7 @@ def startup(mock_settings, tmp_path, monkeypatch):
         controller=MagicMock(),
         web_server=FakeWebServer(),
         web_server_cls=MagicMock(),
+        update_check=MagicMock(),
     )
     fakes.manager.find_process_identity.return_value = None
     fakes.controller.state = LifecycleState.STOPPED
@@ -97,6 +98,7 @@ def startup(mock_settings, tmp_path, monkeypatch):
     monkeypatch.setattr(main_module, "WebServer", fakes.web_server_cls)
     monkeypatch.setattr(main_module, "AutoStartManager", RecordingAutoStart)
     monkeypatch.setattr(main_module, "print_web_link", lambda port: None)
+    monkeypatch.setattr(main_module, "start_update_check", fakes.update_check)
     monkeypatch.setattr("builtins.print", lambda *a, **k: None)  # banner
     monkeypatch.setattr("src.api_clients.RestClient", MagicMock)
 
@@ -170,3 +172,21 @@ class TestWebFlag:
         startup.web_server_cls.assert_called_once()
         assert startup.web_server.runs == 1
         assert startup.web_server.closed is True
+
+
+class TestUpdateCheckFlag:
+    def test_enabled_calls_the_check_once(self, startup, mock_settings):
+        """features.updateCheck: true — one release check, off the startup path."""
+        mock_settings.updateCheck = True
+
+        main_module.main()
+
+        startup.update_check.assert_called_once()
+
+    def test_disabled_never_calls_the_check(self, startup, mock_settings):
+        """features.updateCheck: false — no release check at boot."""
+        mock_settings.updateCheck = False
+
+        main_module.main()
+
+        startup.update_check.assert_not_called()

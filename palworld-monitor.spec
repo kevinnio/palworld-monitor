@@ -4,13 +4,15 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, SPECPATH)
-from src.version import VERSION_FILE, resolve_git_version
+from src.version import VERSION_FILE, REPO_FILE, resolve_git_repo, resolve_git_version
 
 # Release builds can use the triggering tag even if multiple tags point at HEAD.
 release_tag = os.environ.get("GITHUB_REF_NAME") if os.environ.get("GITHUB_REF_TYPE") == "tag" else None
 version = release_tag or resolve_git_version(Path(SPECPATH))
 version_file = Path(workpath) / VERSION_FILE
 version_file.write_text(version or "", encoding="utf-8")
+repo_file = Path(workpath) / REPO_FILE
+repo_file.write_text(resolve_git_repo(Path(SPECPATH)) or "", encoding="utf-8")
 
 a = Analysis(
     ["src/main.py"],
@@ -21,6 +23,7 @@ a = Analysis(
         ("src/static", "static"),
         ("src/settings.yaml.example", "."),
         (str(version_file), "."),
+        (str(repo_file), "."),
     ],
     hiddenimports=[
         "flask_limiter",

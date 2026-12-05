@@ -48,6 +48,7 @@ features:
   playerTracking: true
   autoStart: true
   autoStop: true
+  updateCheck: true
 
 # ============================================================================
 # Auto Stop settings
