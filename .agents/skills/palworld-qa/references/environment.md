@@ -1,16 +1,16 @@
 # QA environment
 
 Use a disposable app instance and the dummy PalServer. The dummy exposes only
-the REST API (port 8212); the monitor starts it as a normal process.
+the REST API on port 8212; the monitor starts it as a normal process.
 
 ## Preconditions
 
-- Run from the project root.
-- Ports 8211, 8212, and 8213 are free.
-- No real PalServer is running. Do not kill one.
-- `uv sync` has been run, so `.venv` exists.
+Run from the project root after `uv sync`. For dummy QA, ports 8211, 8212, and
+8213 must be free, and no real PalServer or other monitor may be running. The
+explicit live-server variant below is the only exception. Never kill a real
+server to make room for QA.
 
-Check first:
+Windows checks:
 
 ```powershell
 Get-NetTCPConnection -State Listen -LocalPort 8211,8212,8213 -ErrorAction SilentlyContinue |
@@ -20,25 +20,23 @@ Get-CimInstance Win32_Process |
   Select-Object ProcessId,CommandLine
 ```
 
-On Linux/macOS, use the equivalents:
+Linux/macOS equivalents:
 
 ```bash
 ss -ltnp | grep -E ':(8211|8212|8213)\b' || true
 ps aux | grep -E 'src\.main|PalServer' | grep -v grep || true
 ```
 
-If a real PalServer or another monitor instance is present, stop and ask the
-user before doing anything destructive. If only dummy servers remain, stop all
-verified dummy instances using the cleanup procedure below before starting QA.
-Otherwise discovery may adopt an old dummy and invalidate the results.
+If a real PalServer or another monitor is present, stop and ask before doing
+anything destructive. If only dummy servers remain, stop all verified instances
+using the cleanup procedure below so discovery cannot adopt an old dummy.
 
 ## Temp settings
 
-Create a temp directory and a settings file there, and pass that directory as
-`--app-dir` when starting the app. Everything the app owns — `settings.yaml`,
-`logs/`, `data/players.json`, the pid files, the session key — then lives in
-that one folder instead of the project root. Resolve absolute paths and avoid
-spaces in paths because the launcher splits `exeArguments` on whitespace.
+Create a temp directory and settings file, then pass that directory as
+`--app-dir`. The app-owned settings, logs, player data, PID files, and session
+key all stay there. Resolve absolute paths and avoid spaces because the
+launcher splits `exeArguments` on whitespace.
 
 ```yaml
 palserver:
@@ -46,7 +44,7 @@ palserver:
   exeArguments: "<project>/test/e2e/dummy/PalServer-Dummy.py"
   host: "127.0.0.1"
   port: 8211
-  adminPassword: "palworld123"   # must match test/e2e/dummy/PalServer-Dummy.py
+  adminPassword: "palworld123"   # must match PalServer-Dummy.py
   useLGSM: false
   restPort: 8212
   pollingRate: 2
@@ -58,12 +56,11 @@ web:
   password: "<choose-a-throwaway-password>"
   controlServer: true
   showServerIP: false
-  # enabled: false runs headless: no dashboard and no login (see below)
 
 features:
-  playerTracking: true  # false for the tracking-disabled variant
-  autoStart: true       # false for direct web-start/auto-stop runs
-  autoStop: false       # true for auto-stop/notice runs
+  playerTracking: true
+  autoStart: true
+  autoStop: false
 
 autoStop:
   stopDelay: 5
@@ -78,39 +75,22 @@ security:
   rateLimitWindow: 60
 ```
 
-Set a throwaway web password in the temp settings and use it to log in. Do not
-reuse a real account password.
+Set a throwaway web password; never reuse a real account password. Apply these
+variants to the base settings for matching catalog scenarios:
 
-Variants:
+| Variant | Settings and setup |
+|---------|--------------------|
+| Base / happy path | `autoStart: true`, `autoStop: false` |
+| Degraded REST | `restPort: 8299`, `autoStart: false`, `autoStop: true`; start a dummy before the monitor so it is adopted while REST is unavailable |
+| Auto-stop | `autoStart: false`, `autoStop: true`, `stopDelay: 5`; after monitor startup cleanup and initial STOPPED, start a dummy with `DUMMY_PLAYER_COUNT=0` and wait past the 30 s startup guard plus delay |
+| Auto-stop disabled | `autoStart: false`, `autoStop: false`, `stopDelay: 5`; use an empty adopted dummy and wait past guard plus delay |
+| Player tracking disabled | `playerTracking: false`, `autoStart: false`, `autoStop: false`; start a dummy with players and seed `banlist.txt` next to the dummy |
+| Web disabled | `web.enabled: false`, `autoStart: true`; verify through `<app-dir>/logs/palworld-monitor.log`, UDP 8211, and dummy REST 8212 instead of a dashboard |
 
-- **Base / happy path**: `autoStart: true`, `autoStop: false`.
-- **Degraded REST**: same, but `restPort: 8299` (nothing listens), `autoStart:
-  false`, `autoStop: true`. Start a dummy first; the monitor should adopt it and
-  stay RUNNING with `playerData=unavailable`.
-- **Auto-stop**: `restPort: 8212`, `autoStart: false`, `autoStop: true`,
-  `stopDelay: 5`. Start the dummy with `DUMMY_PLAYER_COUNT=0`, let the monitor
-  adopt it, and wait past the 30 s startup guard + delay.
-- **Auto-stop disabled**: `autoStart: false`, `autoStop: false`, `stopDelay: 5`.
-  Start the dummy with `DUMMY_PLAYER_COUNT=0`, let the monitor adopt it, and
-  confirm it stays RUNNING past guard + delay.
-- **Player tracking disabled**: `playerTracking: false`, `autoStart: false`,
-  `autoStop: false`. Start a dummy with players; the dashboard lists none, and
-  bans still work against a seeded `banlist.txt` next to the dummy.
-- **Web disabled**: `web.enabled: false`. There is no dashboard to log into, so
-  verify through `<app-dir>/logs/palworld-monitor.log` and the dummy's REST port
-  8212. Start the app with `autoStart: true` and probe UDP 8211 to prove the
-  headless lifecycle still runs. Point `web.password` at anything: it is not
-  validated when the web server is off.
-- **Live server (non-destructive)**: point at the real server's REST port and
-  keep `autoStart`/`autoStop` false so QA cannot stop it. Use a throwaway web
-  password and run the monitor with `--app-dir <temp>` so its files stay out of
-  the project. Only run scenarios that leave the server running: login, status,
-  invalid login, logout, already-running start guard, banned-ID display,
-  ban/unban of an agreed synthetic ID, and E17–E20. Never run start/stop, crash,
-  auto-stop, REST-unavailable, or server-restart scenarios against a live
-  server. Stop the owned monitor afterward and leave the server running.
+Expected results stay in `qa-checklist.md`; do not treat a variant setup alone
+as a pass.
 
-## Start the app
+## Start the app and dummy
 
 Windows:
 
@@ -128,13 +108,14 @@ Linux/macOS:
 echo $!
 ```
 
-Wait for `http://localhost:8213/login` to answer. Open the app with the chosen
-browser and log in with the web username/password you set.
+For dashboard variants, wait for `http://localhost:8213/login` to answer, open
+the chosen browser, and log in with the temp web credentials. For adoption or
+degraded runs, start the dummy manually first.
 
-The dummy can be started manually for adoption/degraded runs:
+Windows dummy launch (`DUMMY_PLAYER_COUNT` omitted means three players):
 
 ```powershell
-$env:DUMMY_PLAYER_COUNT = "0"   # omit for the default 3 players
+$env:DUMMY_PLAYER_COUNT = "0"
 Start-Process -FilePath "<project>\.venv\Scripts\python.exe" `
   -ArgumentList "test/e2e/dummy/PalServer-Dummy.py" `
   -WorkingDirectory "<project>" -WindowStyle Hidden -PassThru
@@ -152,13 +133,24 @@ On Windows the venv `python.exe` shim spawns a real uv-python child. Two
 
 ## Browser dialogs
 
-Kick, ban, unban, and stop open an in-page styled `<dialog id="confirmDialog">`
-modal (not `window.confirm()`). Click `#confirmOkBtn` to confirm or
-`#confirmCancelBtn` / Escape to cancel. Moderation results appear in dismissible
-inline feedback banners.
-
-Alternatively, use the page's own fetch/API path with the CSRF token from
+Kick, ban, unban, and stop open the in-page `<dialog id="confirmDialog">`, not
+`window.confirm()`. Click `#confirmOkBtn` to confirm or `#confirmCancelBtn` /
+Escape to cancel. Moderation results appear in dismissible inline feedback
+banners. Alternatively, use the page's fetch/API path with the CSRF token from
 `meta[name="csrf-token"]` and inspect the returned snapshot.
+
+## Live server (non-destructive only)
+
+Use the built app against the real server's REST port with `autoStart` and
+`autoStop` false, a throwaway web password, and a temp `--app-dir`. Run only
+H1, E1, E8, E9, and E20, plus read-only status and banned-ID checks. E20 must
+use an agreed synthetic ID: confirm REST 200 and that the native
+`Pal/Saved/SaveGames/banlist.txt` gains then loses only that ID.
+
+Never run start/stop, crash, auto-stop, REST-unavailable, or server-restart
+scenarios against a live server. E18 and E19 require disposable banlists and
+are forbidden there. Stop only the owned monitor afterward, remove the test
+ban, and leave the real server, players, and pre-existing bans untouched.
 
 ## Cleanup
 
@@ -166,20 +158,19 @@ Clean up even if a scenario fails or the run is interrupted:
 
 1. Stop the QA monitor first using its recorded PID and verified children. Do
    not stop another monitor by matching every `src.main` command.
-2. Stop **all remaining verified dummy servers**, including leftovers from
-   earlier runs, not just those started in the current run. Identify them by an
-   exact `PalServer-Dummy.py` script argument. Include any exact temporary dummy
-   wrapper paths recorded during this run. Never kill all Python processes or
-   match `PalServer` broadly, which could hit a real server.
-3. On Windows, stop both the venv launcher shim and real Python child. Terminate
-   verified processes, wait for exit, then kill only verified survivors if needed.
-   Rescan afterward. Stopping one parent or deleting a PID file is not cleanup.
-4. Confirm no matching dummy processes remain and no QA-owned TCP/UDP listeners
-   remain on 8211, 8212, or 8213. If a port belongs to an unrelated process, leave
-   it alone and report it. Report cleanup failures rather than claiming success.
+2. Stop **all remaining verified dummy servers**, including earlier leftovers
+   and Windows launcher shims/children. Match only the exact
+   `PalServer-Dummy.py` script argument or an exact temporary wrapper recorded
+   during this run. Never kill all Python processes or match `PalServer`
+   broadly.
+3. Terminate verified processes, wait for exit, and kill only verified
+   survivors. Rescan afterward; stopping one parent or deleting a PID file is
+   not cleanup.
+4. Confirm no dummy processes or QA-owned TCP/UDP listeners remain on 8211,
+   8212, or 8213. Leave unrelated port owners alone and report cleanup failures.
 
-For example, run this Python through the project venv after stopping the QA
-monitor. Add any temporary dummy wrapper's absolute path to `wrapper_paths`:
+After stopping the QA monitor, this script performs the exact-process dummy
+cleanup. Add any temporary dummy wrapper's absolute path to `wrapper_paths`:
 
 ```python
 import os
@@ -217,14 +208,8 @@ remaining = [p.pid for p in psutil.process_iter() if is_dummy(p)]
 assert not remaining, f"Dummy servers still running: {remaining}"
 ```
 
-Then remove only QA artifacts created by this run. With `--app-dir <temp>`
-they are all inside that temp folder, so deleting it is enough:
-
-- the temp app folder: `settings.yaml`, `logs/`, `data/players.json`,
-  `session_secret.key`, and stale pid files (`palworld_server.win.pid`,
-  `palworld_server.linux.pid`, `palworld_server.lgsm.pid`)
-- `.venv/Scripts/banlist.txt` (`.venv/bin/banlist.txt` on Linux/macOS, or the
-  configured banlist path) — the dummy's own file, not the monitor's
-
-Close the browser tab you opened. Do not run `uv run poe smoke` or any e2e suite
-unless the user explicitly asks.
+Remove only artifacts created by this run. With `--app-dir <temp>`, deleting
+that temp folder removes its settings, logs, player data, session key, and PID
+files. Also remove the dummy's own banlist at `.venv/Scripts/banlist.txt`
+(`.venv/bin/banlist.txt` on Linux/macOS) or the configured banlist path. Close
+only the browser tab you opened.

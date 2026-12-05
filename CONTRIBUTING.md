@@ -31,28 +31,18 @@ Palworld server and are run in CI.
 
 ### Setup
 
-1. Copy the example settings:
+The tracked `test/e2e/settings.yaml` launches the dummy server and is the only
+E2E settings fixture. The suite is destructive: it kills PalServer processes
+and frees ports 8211–8213. Run it only on a disposable host with no real
+PalServer or unrelated service on those ports.
 
-   ```bash
-   cp test/e2e/settings.yaml.example test/e2e/settings.yaml
-   ```
-
-   The example uses a real PalServer executable. For a local CI-like run
-   without a real server, edit `test/e2e/settings.yaml` and use the dummy:
-
-   ```yaml
-   palserver:
-     exePath: "python"
-     exeArguments: "test/e2e/dummy/PalServer-Dummy.py"
-   ```
-
-2. Install the Playwright browser if you have not already:
+1. Install the Playwright browser if you have not already:
 
    ```bash
    uv run playwright install chromium
    ```
 
-3. Run the smoke suite:
+2. Run the smoke suite:
 
    ```bash
    uv run poe smoke
@@ -82,18 +72,7 @@ Before preparing a release, run `uv run poe test`, `uv run poe smoke`, and
 `uv run poe build-exe`. Smoke tests must use the dummy server, with no real
 PalServer or unrelated service on ports 8211–8213.
 
-Check the dashboard manually: login/logout, start/stop/restart, UDP auto-start,
-empty-server auto-stop, kick, ban, and unban. Verify ban changes in two open
-dashboards, after reload, and after restarting the monitor. A ban must offer
-Unban even while the last player poll still says the player is online.
-
-Check native `steam_id,player_uid` entries, preservation of unrelated entries,
-cancelled actions, unavailable REST, and an unwritable disposable banlist.
-Failures must not show success or erase existing bans.
-
-Finally, use the built Windows executable against a real local PalServer with
-auto-stop disabled. Use an agreed test ID, confirm Ban and Unban reach the REST
-API and update its native banlist, then remove the test ban and verify all
-pre-existing entries remain unchanged. Do not run smoke tests during this check.
-Keep run logs and credentials in a temporary directory. Publishing still requires
-separate approval after QA passes.
+Use the manual scenarios, environment instructions, and non-destructive
+live-server rules in `.agents/skills/palworld-qa/`. Never run the smoke suite
+against a real PalServer. Keep run logs and credentials in a temporary
+directory. Publishing still requires separate approval after QA passes.

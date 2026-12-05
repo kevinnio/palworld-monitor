@@ -1,27 +1,21 @@
-"""End-to-end smoke test for the Palworld Monitor autostop feature.
+"""Verify auto-stop through committed SSE states and confirmed process exit."""
 
-Run with: uv run poe smoke -k autostop
-"""
-
-import os
 import json
+import os
 import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
 
 import pytest
 import requests
 
 from src.lifecycle.auto_stop import AutoStopConfig
 from src.settings import settings
-from .helpers import BASE_URL, kill_existing_palworld, kill_tree
+
+from .helpers import BASE_URL, DUMMY_SCRIPT, kill_existing_palworld, kill_tree
 
 pytestmark = pytest.mark.e2e
-
-
-DUMMY_SCRIPT = str(Path(__file__).resolve().parent / "dummy" / "PalServer-Dummy.py")
 
 
 def test_autostop(app_process):

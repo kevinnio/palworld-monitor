@@ -18,8 +18,18 @@ PASSWORD = "palworld123"
 _player_count = int(os.environ.get("DUMMY_PLAYER_COUNT", "3"))
 
 _PLAYERS_TEMPLATE = [
-    {"name": "TestPlayer1", "playerId": "steam_001", "userId": "steam_001", "level": 15},
-    {"name": "TestPlayer2", "playerId": "steam_002", "userId": "steam_002", "level": 42},
+    {
+        "name": "TestPlayer1",
+        "playerId": "steam_001",
+        "userId": "steam_001",
+        "level": 15,
+    },
+    {
+        "name": "TestPlayer2",
+        "playerId": "steam_002",
+        "userId": "steam_002",
+        "level": 42,
+    },
     {"name": "TestPlayer3", "playerId": "steam_003", "userId": "steam_003", "level": 7},
 ]
 _players = list(_PLAYERS_TEMPLATE[:_player_count])
@@ -78,30 +88,39 @@ class _Handler(BaseHTTPRequestHandler):
             with _lock:
                 self._respond(200, {"players": list(_players)})
         elif self.path == "/v1/api/info":
-            self._respond(200, {
-                "version": "0.0.0",
-                "servername": "PalServer-Dummy",
-                "description": "",
-                "worldguid": "00000000-0000-0000-0000-000000000000",
-            })
+            self._respond(
+                200,
+                {
+                    "version": "0.0.0",
+                    "servername": "PalServer-Dummy",
+                    "description": "",
+                    "worldguid": "00000000-0000-0000-0000-000000000000",
+                },
+            )
         elif self.path == "/v1/api/metrics":
-            self._respond(200, {
-                "serverfps": 60,
-                "currentplayernum": len(_players),
-                "serverframetime": 16.6,
-                "maxplayernum": 32,
-                "uptime": 12345,
-                "basecampnum": 0,
-                "days": 42,
-            })
+            self._respond(
+                200,
+                {
+                    "serverfps": 60,
+                    "currentplayernum": len(_players),
+                    "serverframetime": 16.6,
+                    "maxplayernum": 32,
+                    "uptime": 12345,
+                    "basecampnum": 0,
+                    "days": 42,
+                },
+            )
         elif self.path == "/v1/api/settings":
-            self._respond(200, {
-                "description": "Dummy server for e2e smoke tests",
-                "difficulty": "None",
-                "servername": "PalServer-Dummy",
-                "serverpassword": "",
-                "version": "0.0.0",
-            })
+            self._respond(
+                200,
+                {
+                    "description": "Dummy server for e2e smoke tests",
+                    "difficulty": "None",
+                    "servername": "PalServer-Dummy",
+                    "serverpassword": "",
+                    "version": "0.0.0",
+                },
+            )
         else:
             self._respond(404, {})
 
@@ -117,7 +136,9 @@ class _Handler(BaseHTTPRequestHandler):
             body = {}
 
         userid = body.get("userid", "")
-        endpoint = self.path[len("/v1/api/"):] if self.path.startswith("/v1/api/") else ""
+        endpoint = (
+            self.path[len("/v1/api/") :] if self.path.startswith("/v1/api/") else ""
+        )
 
         if endpoint == "kick":
             p = _find_player(userid)
@@ -147,4 +168,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

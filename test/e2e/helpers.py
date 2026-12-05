@@ -12,10 +12,12 @@ import requests
 
 from src.settings import settings
 
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 TEST_SETTINGS = Path(__file__).resolve().parent / "settings.yaml"
+DUMMY_SCRIPT = PROJECT_ROOT / "test" / "e2e" / "dummy" / "PalServer-Dummy.py"
 settings.readSettings(TEST_SETTINGS)
 
-BASE_URL = "http://localhost:8213"
+BASE_URL = f"http://localhost:{settings.webServerPort}"
 
 
 def _pids_listening_on_port(port):
@@ -50,8 +52,8 @@ def free_port(port, timeout=10):
     """Kill anything listening on `port` and wait for it to free up."""
     for pid in _pids_listening_on_port(port):
         kill_tree(pid)
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         if not _pids_listening_on_port(port):
             return True
         time.sleep(0.25)
@@ -74,23 +76,24 @@ def kill_existing_palworld():
 
 def remove_stale_pid_files():
     """Remove leftover PID files so the fresh app doesn't adopt a stale PID."""
-    project_root = Path(__file__).resolve().parents[2]
     for name in ("palworld_server.win.pid", "palworld_server.linux.pid"):
         try:
-            (project_root / name).unlink()
+            (PROJECT_ROOT / name).unlink()
         except FileNotFoundError:
             pass
 
 
 def remove_stale_test_bans():
     """Drop dummy-server bans left by a previous run, keeping real ones."""
-    path = Path(__file__).resolve().parents[2] / "banlist.txt"
+    path = PROJECT_ROOT / "banlist.txt"
     if not path.exists():
         return
     dummy_ids = {"steam_001", "steam_002", "steam_003"}
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
     path.write_text(
-        "".join(line for line in lines if line.split(",", 1)[0].strip() not in dummy_ids),
+        "".join(
+            line for line in lines if line.split(",", 1)[0].strip() not in dummy_ids
+        ),
         encoding="utf-8",
     )
 
@@ -111,35 +114,33 @@ def is_palworld_running():
 
 
 @contextmanager
-def run_monitor_app(settings_path=TEST_SETTINGS):
-    """Start the monitor app, yield the process, then tear it down."""
+def run_monitor_app():
+    """Start the monitor with the canonical test settings, then tear it down."""
     web_port = settings.webServerPort
-    base_url = f"http://localhost:{web_port}"
     if not free_port(web_port):
         raise RuntimeError(f"Could not free web port {web_port} for the test app")
     kill_existing_palworld()
     remove_stale_pid_files()
     remove_stale_test_bans()
 
-    project_root = Path(__file__).resolve().parents[2]
-    env = {**os.environ, "PALWORLD_MONITOR_SETTINGS": str(settings_path)}
+    env = {**os.environ, "PALWORLD_MONITOR_SETTINGS": str(TEST_SETTINGS)}
     process = subprocess.Popen(
         [sys.executable, "-m", "src.main"],
-        cwd=project_root,
+        cwd=PROJECT_ROOT,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         env=env,
     )
 
-    deadline = time.time() + 30
+    deadline = time.monotonic() + 30
     last_error = None
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError(
                 f"App process exited early with code {process.returncode}"
             )
         try:
-            response = requests.get(f"{base_url}/login", timeout=1)
+            response = requests.get(f"{BASE_URL}/login", timeout=1)
             if response.status_code == 200:
                 break
         except requests.RequestException as exc:
