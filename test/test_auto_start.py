@@ -278,31 +278,33 @@ class TestAutoStartSocketHandling:
         # The game port is released before the server process starts.
         assert manager.sock is None
 
-    def test_listen_palworld_access_core_single_attempt_when_start_is_rejected(
-        self, mock_settings
-    ):
+    def test_rejected_start_rearms_listener(self, mock_settings):
         controller = MagicMock()
         controller.state = LifecycleState.STOPPED
-        controller.start_server.return_value = False
+        controller.start_server.side_effect = [False, True]
         manager = AutoStartManager(controller, EventBus())
 
         with (
             patch.object(
                 manager, "open_palworld_port_socket", return_value=True
             ) as open_mock,
-            patch.object(manager, "close_palworld_port_socket"),
             patch.object(manager, "wait_for_player_connection", return_value=True),
         ):
             manager.listen_palworld_access_core()
 
-        assert controller.start_server.call_count == 1
-        assert open_mock.call_count == 1
+        assert controller.start_server.call_count == 2
+        assert open_mock.call_count == 2
 
     def test_server_stopped_rearms_listening(self, mock_settings):
         bus = EventBus()
         controller = MagicMock()
         controller.state = LifecycleState.STOPPED
-        controller.start_server.return_value = False
+
+        def start_server():
+            controller.state = LifecycleState.STARTING
+            return True
+
+        controller.start_server.side_effect = start_server
         manager = AutoStartManager(controller, bus)
 
         with (
@@ -315,6 +317,7 @@ class TestAutoStartSocketHandling:
             manager.listen_palworld_access_core()
             assert open_mock.call_count == 1
 
+            controller.state = LifecycleState.STOPPED
             bus.publish(Event.SERVER_STOPPED, {})
             manager.listen_thread.join(timeout=2)
 
