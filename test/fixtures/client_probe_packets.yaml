@@ -1,0 +1,19 @@
+# Known Palworld client UDP connection probe packet shapes.
+#
+# Keep one canonical sample packet per distinct wire shape (no duplicate retries):
+# - When a newer client version still sends an existing shape, add it under
+#   that shape's `verified_clients` list instead of duplicating the packet.
+# - When a client introduces a new shape, add a new entry here and add its
+#   matching prefix to PLAYER_CONNECTION_PREFIXES in src/auto_start.py.
+
+shapes:
+  - id: ue-handshake-090800
+    prefix: "09 08 00"
+    sample_packet: "09 08 00 04 78 e4 73 81 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 90 a7 03 9f d1 e3 50 3c ae 20 dc 35 e5 4c f1 91 0f"
+    notes: >-
+      Direct-connect UDP probe sent to game port 8211. Byte 3 increments by 4
+      on each ~1s retry and trailing bytes vary (45-53 B observed).
+    verified_clients:
+      - client: "Palworld Windows (Pocketpair / Steam)"
+        version: "1.0.5.102999"
+        captured: "2026-12-07"

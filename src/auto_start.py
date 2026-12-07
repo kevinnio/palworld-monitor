@@ -25,6 +25,10 @@ from src.lifecycle.messages import LifecycleState
 from src.palworld_control import PalWorldController
 from src.settings import settings
 
+# Known Palworld client UDP handshake prefixes (tracked in
+# test/fixtures/client_probe_packets.yaml).
+PLAYER_CONNECTION_PREFIXES = (b"\x09\x08\x00",)
+
 
 class AutoStartManager:
     def __init__(
@@ -103,10 +107,11 @@ class AutoStartManager:
                     return False
         return False
 
-    def close_palworld_port_socket(self):
+    def close_palworld_port_socket(self, *, abort=True):
         """Close socket. Thread-safe."""
         with self._lock:
-            self.is_aborting = True
+            if abort:
+                self.is_aborting = True
             sock = self.sock
             self.sock = None
 
@@ -151,41 +156,36 @@ class AutoStartManager:
 
     def _is_player_connection_packet(self, data):
         """Check if the received data is a player connection packet."""
-        return data.startswith(b"\x09\x08\x00")
+        return data.startswith(PLAYER_CONNECTION_PREFIXES)
 
     def listen_palworld_access_core(self):
-        """Listen from PalWorld server port once."""
-        if self.controller is None or self.controller.state != LifecycleState.STOPPED:
-            return
+        """Listen while stopped, re-arming when a start request is rejected."""
+        while (
+            self.controller is not None
+            and self.controller.state == LifecycleState.STOPPED
+            and not self.is_aborting
+        ):
+            if not self.open_palworld_port_socket():
+                return
 
-        if self.is_aborting:
-            return
+            if not self.wait_for_player_connection():
+                self.close_palworld_port_socket()
+                return
 
-        if not self.open_palworld_port_socket():
-            return
-
-        if not self.wait_for_player_connection():
-            self.close_palworld_port_socket()
-            return
-
-        # The server is about to start; release the port and let the
-        # supervisor's committed state re-arm listening if the launch fails.
-        self.close_palworld_port_socket()
-        self.controller.start_server()
+            # Release the port before launch. A rejected start has no committed
+            # lifecycle transition, so this same thread must arm the listener again.
+            self.close_palworld_port_socket(abort=False)
+            if self.controller.start_server():
+                return
 
     def listen_palworld_access(self, data=None):
         """Start listening for PalWorld access."""
         # Stop any existing listen thread
         self.stop_listen_thread()
 
-        # `is_aborting` is only ever cleared inside open_palworld_port_socket()'s
-        # success path. If the *previous* cycle ended by successfully starting
-        # the server (the common case), that path never re-ran, so the flag is
-        # still True from the close_palworld_port_socket() call that preceded
-        # it -- which would make every future listen_palworld_access_core()
-        # call return immediately on its very first `if self.is_aborting`
-        # check, without ever binding the socket or logging anything. Reset it
-        # here so each new cycle starts clean.
+        # Stopping the previous listener marks it as aborting. Clear the flag
+        # for a new committed STOPPED cycle; the core loop preserves it when
+        # merely releasing the port for a launch attempt.
         with self._lock:
             self.is_aborting = False
 
