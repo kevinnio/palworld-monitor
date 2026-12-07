@@ -21,7 +21,15 @@ class TestFindPalserverIni:
     def test_finds_ini_directly_under_exe_dir(self, tmp_path):
         """Existing (non-LGSM) behavior: exe and ini share the same tree."""
         exe_path = str(tmp_path / "PalServer" / "PalServer.exe")
-        ini_path = tmp_path / "PalServer" / "Pal" / "Saved" / "Config" / "LinuxServer" / "PalWorldSettings.ini"
+        ini_path = (
+            tmp_path
+            / "PalServer"
+            / "Pal"
+            / "Saved"
+            / "Config"
+            / "LinuxServer"
+            / "PalWorldSettings.ini"
+        )
         _write_ini(ini_path)
 
         result = _find_palserver_ini(exe_path)
@@ -32,8 +40,14 @@ class TestFindPalserverIni:
         """LGSM case: exe is the instance script; game files live in serverfiles/."""
         exe_path = str(tmp_path / "pwserver" / "pwserver")
         ini_path = (
-            tmp_path / "pwserver" / "serverfiles" / "Pal" / "Saved" / "Config"
-            / "LinuxServer" / "PalWorldSettings.ini"
+            tmp_path
+            / "pwserver"
+            / "serverfiles"
+            / "Pal"
+            / "Saved"
+            / "Config"
+            / "LinuxServer"
+            / "PalWorldSettings.ini"
         )
         _write_ini(ini_path)
 
@@ -45,11 +59,23 @@ class TestFindPalserverIni:
         """If both layouts somehow have an ini, the direct exe_dir one wins."""
         exe_path = str(tmp_path / "pwserver" / "pwserver")
         direct_ini = (
-            tmp_path / "pwserver" / "Pal" / "Saved" / "Config" / "LinuxServer" / "PalWorldSettings.ini"
+            tmp_path
+            / "pwserver"
+            / "Pal"
+            / "Saved"
+            / "Config"
+            / "LinuxServer"
+            / "PalWorldSettings.ini"
         )
         serverfiles_ini = (
-            tmp_path / "pwserver" / "serverfiles" / "Pal" / "Saved" / "Config"
-            / "LinuxServer" / "PalWorldSettings.ini"
+            tmp_path
+            / "pwserver"
+            / "serverfiles"
+            / "Pal"
+            / "Saved"
+            / "Config"
+            / "LinuxServer"
+            / "PalWorldSettings.ini"
         )
         _write_ini(direct_ini)
         _write_ini(serverfiles_ini)
@@ -65,20 +91,36 @@ class TestFindPalserverIni:
 
         result = _find_palserver_ini(exe_path)
 
-        expected = tmp_path / "PalServer" / "Pal" / "Saved" / "Config" / "WindowsServer" / "PalWorldSettings.ini"
+        expected = (
+            tmp_path
+            / "PalServer"
+            / "Pal"
+            / "Saved"
+            / "Config"
+            / "WindowsServer"
+            / "PalWorldSettings.ini"
+        )
         assert result == str(expected)
         assert expected.read_text(encoding="utf-8") == "DEFAULT_CONTENT"
 
     def test_falls_back_to_default_ini_under_serverfiles(self, tmp_path):
         exe_path = str(tmp_path / "pwserver" / "pwserver")
-        default_ini = tmp_path / "pwserver" / "serverfiles" / "DefaultPalWorldSettings.ini"
+        default_ini = (
+            tmp_path / "pwserver" / "serverfiles" / "DefaultPalWorldSettings.ini"
+        )
         _write_ini(default_ini, content="DEFAULT_CONTENT")
 
         result = _find_palserver_ini(exe_path)
 
         expected = (
-            tmp_path / "pwserver" / "serverfiles" / "Pal" / "Saved" / "Config"
-            / "WindowsServer" / "PalWorldSettings.ini"
+            tmp_path
+            / "pwserver"
+            / "serverfiles"
+            / "Pal"
+            / "Saved"
+            / "Config"
+            / "WindowsServer"
+            / "PalWorldSettings.ini"
         )
         assert result == str(expected)
         assert expected.read_text(encoding="utf-8") == "DEFAULT_CONTENT"
@@ -94,12 +136,16 @@ class TestDefaultConfig:
         assert config["palserver"]["useLGSM"] is False
 
     def test_use_lgsm_true_is_persisted(self):
-        config = _default_config("/path/to/pwserver", "adminpass", "webpass", use_lgsm=True)
+        config = _default_config(
+            "/path/to/pwserver", "adminpass", "webpass", use_lgsm=True
+        )
         assert config["palserver"]["useLGSM"] is True
 
 
 class TestInteractiveSetupLGSM:
-    def test_use_lgsm_prompts_for_lgsm_script_and_persists_flag(self, tmp_path, monkeypatch):
+    def test_use_lgsm_prompts_for_lgsm_script_and_persists_flag(
+        self, tmp_path, monkeypatch
+    ):
         exe_path = str(tmp_path / "pwserver" / "pwserver")
         settings_path = str(tmp_path / "settings.yaml")
 

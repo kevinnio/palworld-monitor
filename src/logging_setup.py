@@ -255,7 +255,10 @@ class _GzipRotatingFileHandler(logging.handlers.RotatingFileHandler):
         """Write the compressed copy under a temp name, then swap it in whole."""
         temp = f"{dest}.tmp"
         try:
-            with open(self.baseFilename, "rb") as plain, gzip.open(temp, "wb") as compressed:
+            with (
+                open(self.baseFilename, "rb") as plain,
+                gzip.open(temp, "wb") as compressed,
+            ):
                 shutil.copyfileobj(plain, compressed)
             os.replace(temp, dest)
         except OSError:

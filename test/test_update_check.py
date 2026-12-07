@@ -33,7 +33,9 @@ class FakeResponse:
         return self._data
 
 
-def release_json(tag, url="https://github.com/kevinnio/palworld-monitor/releases/tag/xyz"):
+def release_json(
+    tag, url="https://github.com/kevinnio/palworld-monitor/releases/tag/xyz"
+):
     return {"tag_name": tag, "html_url": url}
 
 
@@ -112,32 +114,53 @@ class TestFetchLatestRelease:
 
     def test_offline_failure_returns_no_release(self):
         get = fake_get(error=ConnectionError("offline"))
-        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (None, None)
+        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (
+            None,
+            None,
+        )
 
     def test_rate_limit_returns_no_release(self):
         error = Exception("429 Too Many Requests")
         get = fake_get(error=error)
-        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (None, None)
+        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (
+            None,
+            None,
+        )
 
     def test_malformed_body_returns_no_release(self):
         get = fake_get(data=["not", "a", "release"])
-        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (None, None)
+        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (
+            None,
+            None,
+        )
 
     @pytest.mark.parametrize("tag", [123, 4.5, {"nested": 1}, ["v0.6.0"], None])
     def test_non_string_tag_name_is_rejected(self, tag):
         get = fake_get(data={"tag_name": tag, "html_url": "https://example.com"})
-        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (None, None)
+        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (
+            None,
+            None,
+        )
 
     @pytest.mark.parametrize("url", [123, {"nested": 1}, ["https://example.com"], None])
     def test_non_string_url_is_rejected(self, url):
         get = fake_get(data={"tag_name": "v0.6.0", "html_url": url})
-        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (None, None)
+        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (
+            None,
+            None,
+        )
 
     def test_blank_string_fields_are_rejected(self):
         get = fake_get(data={"tag_name": "   ", "html_url": "https://example.com"})
-        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (None, None)
+        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (
+            None,
+            None,
+        )
         get = fake_get(data={"tag_name": "v0.6.0", "html_url": "  "})
-        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (None, None)
+        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (
+            None,
+            None,
+        )
 
     def test_exactly_one_request_is_made_per_check(self):
         get = fake_get(data=release_json("v0.6.0"))

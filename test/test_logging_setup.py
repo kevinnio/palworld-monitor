@@ -154,7 +154,8 @@ class TestAppendsAndConsole:
         app_file_handlers = [
             h
             for h in handlers
-            if getattr(h, _APP_HANDLER_FLAG, False) and isinstance(h, logging.FileHandler)
+            if getattr(h, _APP_HANDLER_FLAG, False)
+            and isinstance(h, logging.FileHandler)
         ]
         assert len(app_file_handlers) == 1
         assert app_file_handlers[0].baseFilename == os.path.join(
@@ -171,10 +172,14 @@ class TestAppendsAndConsole:
             if getattr(handler, _APP_HANDLER_FLAG, False)
         ]
         file_handler = next(
-            handler for handler in app_handlers if isinstance(handler, logging.FileHandler)
+            handler
+            for handler in app_handlers
+            if isinstance(handler, logging.FileHandler)
         )
         console = next(
-            handler for handler in app_handlers if not isinstance(handler, logging.FileHandler)
+            handler
+            for handler in app_handlers
+            if not isinstance(handler, logging.FileHandler)
         )
 
         _release_app_handlers()
@@ -209,7 +214,9 @@ class TestRotationAndCompression:
     """Size-based rotation, gzipped backups, backup count and age caps."""
 
     def test_rotates_by_size_and_gzips_the_backup(self, logging_sandbox):
-        configure_logging(config_for(logging_sandbox.log_dir, max_bytes=1000, backup_count=3))
+        configure_logging(
+            config_for(logging_sandbox.log_dir, max_bytes=1000, backup_count=3)
+        )
         write_lines(4)
 
         files = logging_sandbox.log_files()
@@ -220,13 +227,17 @@ class TestRotationAndCompression:
         assert len(files[LOG_FILE_NAME]) < 1000
         assert len(files[rolled]) < 1000
 
-    def test_leftover_history_rolls_on_the_first_record_after_a_restart(self, logging_sandbox):
+    def test_leftover_history_rolls_on_the_first_record_after_a_restart(
+        self, logging_sandbox
+    ):
         os.makedirs(logging_sandbox.log_dir, exist_ok=True)
         leftover = os.path.join(logging_sandbox.log_dir, LOG_FILE_NAME)
         with open(leftover, "w", encoding="utf-8") as handle:
             handle.write("y" * 1500)
 
-        configure_logging(config_for(logging_sandbox.log_dir, max_bytes=1000, backup_count=2))
+        configure_logging(
+            config_for(logging_sandbox.log_dir, max_bytes=1000, backup_count=2)
+        )
         logging.info("first line after a restart")
 
         files = logging_sandbox.log_files()
@@ -242,7 +253,9 @@ class TestRotationAndCompression:
         with open(leftover, "w", encoding="utf-8") as handle:
             handle.write("y" * 3000)
 
-        configure_logging(config_for(logging_sandbox.log_dir, max_bytes=5000, backup_count=2))
+        configure_logging(
+            config_for(logging_sandbox.log_dir, max_bytes=5000, backup_count=2)
+        )
         logging.info("first line after a restart")
 
         files = logging_sandbox.log_files()
@@ -270,7 +283,9 @@ class TestRotationAndCompression:
             handle.write("plain history from a run with compression off")
 
         configure_logging(
-            config_for(logging_sandbox.log_dir, max_bytes=1000, backup_count=2, compress=True)
+            config_for(
+                logging_sandbox.log_dir, max_bytes=1000, backup_count=2, compress=True
+            )
         )
         write_lines(4)
 
@@ -351,7 +366,9 @@ class TestRotationAndCompression:
         assert backup(1) in files
         assert "second line" in files[LOG_FILE_NAME]
 
-    @pytest.mark.skipif(os.name != "nt", reason="Windows locks an open file against rename")
+    @pytest.mark.skipif(
+        os.name != "nt", reason="Windows locks an open file against rename"
+    )
     def test_a_locked_backup_does_not_stop_logging(self, logging_sandbox):
         os.makedirs(logging_sandbox.log_dir, exist_ok=True)
         locked = os.path.join(logging_sandbox.log_dir, backup(1))
@@ -405,7 +422,10 @@ class TestRotationAndCompression:
     def test_expired_backups_are_dropped_after_a_rollover(self, logging_sandbox):
         configure_logging(
             config_for(
-                logging_sandbox.log_dir, max_bytes=1000, backup_count=2, retention_days=30
+                logging_sandbox.log_dir,
+                max_bytes=1000,
+                backup_count=2,
+                retention_days=30,
             )
         )
         write_lines(3)
@@ -425,7 +445,10 @@ class TestRotationAndCompression:
     def test_retention_zero_keeps_every_backup_the_count_allows(self, logging_sandbox):
         configure_logging(
             config_for(
-                logging_sandbox.log_dir, max_bytes=1000, backup_count=4, retention_days=0
+                logging_sandbox.log_dir,
+                max_bytes=1000,
+                backup_count=4,
+                retention_days=0,
             )
         )
         write_lines(40)
@@ -454,7 +477,9 @@ class TestAppFolder:
     def test_frozen_run_uses_the_exe_folder(self, tmp_path, monkeypatch):
         dist = os.path.join(str(tmp_path), "dist")
         monkeypatch.setattr(sys, "frozen", True, raising=False)
-        monkeypatch.setattr(sys, "executable", os.path.join(dist, "palworld-monitor.exe"))
+        monkeypatch.setattr(
+            sys, "executable", os.path.join(dist, "palworld-monitor.exe")
+        )
 
         assert os.path.normpath(resolve_app_dir()) == os.path.normpath(dist)
 
@@ -516,7 +541,9 @@ class TestAppFolder:
 
         assert os.listdir(target) == []
 
-    @pytest.mark.skipif(os.name == "nt", reason="POSIX permissions are the testable ones")
+    @pytest.mark.skipif(
+        os.name == "nt", reason="POSIX permissions are the testable ones"
+    )
     def test_a_read_only_app_folder_is_rejected(self, tmp_path):
         target = os.path.join(str(tmp_path), "read-only")
         os.makedirs(target)
@@ -542,7 +569,9 @@ class TestAppFolder:
         args = SimpleNamespace(appDir=chosen, logDir=None, settings=None)
         monkeypatch.chdir(tmp_path)
 
-        app_dir, config = enter_app_folder_and_start_logging(resolve_startup_paths(args))
+        app_dir, config = enter_app_folder_and_start_logging(
+            resolve_startup_paths(args)
+        )
 
         assert os.path.normpath(app_dir) == os.path.normpath(chosen)
         assert os.path.normpath(os.getcwd()) == os.path.normpath(chosen)
@@ -630,7 +659,9 @@ class TestAppFolder:
         )
         assert os.path.normpath(found) == os.path.normpath(explicit)
 
-    def test_settings_left_in_src_are_read_with_a_note_to_move_them(self, tmp_path, monkeypatch):
+    def test_settings_left_in_src_are_read_with_a_note_to_move_them(
+        self, tmp_path, monkeypatch
+    ):
         src_dir = os.path.join(str(tmp_path), "src")
         os.makedirs(src_dir)
         legacy = os.path.join(src_dir, "settings.yaml")
@@ -659,11 +690,13 @@ class TestLogPathResolution:
     def test_logs_follow_the_app_folder(self, tmp_path, monkeypatch):
         dist = os.path.join(str(tmp_path), "dist")
         monkeypatch.setattr(sys, "frozen", True, raising=False)
-        monkeypatch.setattr(sys, "executable", os.path.join(dist, "palworld-monitor.exe"))
-
-        assert os.path.normpath(_resolve_log_dir(None, resolve_app_dir())) == os.path.normpath(
-            os.path.join(dist, "logs")
+        monkeypatch.setattr(
+            sys, "executable", os.path.join(dist, "palworld-monitor.exe")
         )
+
+        assert os.path.normpath(
+            _resolve_log_dir(None, resolve_app_dir())
+        ) == os.path.normpath(os.path.join(dist, "logs"))
 
     def test_source_run_logs_at_the_project_root_not_under_src(self, monkeypatch):
         monkeypatch.delattr(sys, "frozen", raising=False)
@@ -683,16 +716,18 @@ class TestLogPathResolution:
 
         assert _resolve_log_dir(None, resolve_app_dir()) == before
 
-    def test_configured_log_dir_is_absolute_and_expands_user(self, tmp_path, monkeypatch):
+    def test_configured_log_dir_is_absolute_and_expands_user(
+        self, tmp_path, monkeypatch
+    ):
         monkeypatch.chdir(tmp_path)
 
         expanded = _resolve_log_dir("~/palworld-logs", str(tmp_path))
         assert os.path.isabs(expanded)
         assert expanded == os.path.join(os.path.expanduser("~"), "palworld-logs")
         assert "~" not in expanded
-        assert os.path.normpath(_resolve_log_dir("logs", str(tmp_path))) == os.path.normpath(
-            os.path.join(str(tmp_path), "logs")
-        )
+        assert os.path.normpath(
+            _resolve_log_dir("logs", str(tmp_path))
+        ) == os.path.normpath(os.path.join(str(tmp_path), "logs"))
 
     def test_cli_log_dir_wins_over_the_default(self, tmp_path):
         custom = os.path.join(str(tmp_path), "custom-logs")
@@ -756,7 +791,9 @@ class TestZeroConfigDefaults:
         )
         assert config.retention_days == 7
 
-    def test_malformed_log_settings_fall_back_to_defaults_and_are_reported(self, tmp_path):
+    def test_malformed_log_settings_fall_back_to_defaults_and_are_reported(
+        self, tmp_path
+    ):
         settings = Settings()
         settings["logMaxSize"] = "five megabytes"
         settings["logRetentionDays"] = None
@@ -828,10 +865,13 @@ class TestInvalidLogSettings:
         with pytest.raises(ValueError, match="logDir"):
             settings.validate_settings()
 
+
 class TestLevelAndFallback:
     """LOG_LEVEL keeps working, and logging never takes the app down."""
 
-    def test_log_level_from_the_environment_is_applied(self, logging_sandbox, monkeypatch):
+    def test_log_level_from_the_environment_is_applied(
+        self, logging_sandbox, monkeypatch
+    ):
         monkeypatch.setenv("LOG_LEVEL", "debug")
         config = _log_config(None, logging_sandbox.log_dir)
 
@@ -850,7 +890,9 @@ class TestLevelAndFallback:
         configure_logging(config_for(logging_sandbox.log_dir, level=config.level))
         assert logging.getLogger().level == logging.INFO
 
-    def test_unusable_log_folder_falls_back_to_console_only(self, logging_sandbox, tmp_path):
+    def test_unusable_log_folder_falls_back_to_console_only(
+        self, logging_sandbox, tmp_path
+    ):
         blocker = os.path.join(str(tmp_path), "not-a-folder")
         with open(blocker, "w") as handle:
             handle.write("I am a file")
@@ -889,7 +931,9 @@ class TestThreadSafety:
             try:
                 for index in range(readers):
                     logging.info(f"thread-{thread_id}-entry-{index}")
-            except Exception as exc:  # pragma: no cover - the point is that this doesn't happen
+            except (
+                Exception
+            ) as exc:  # pragma: no cover - the point is that this doesn't happen
                 errors.append(exc)
 
         threads = [threading.Thread(target=writer, args=(i,)) for i in range(writers)]

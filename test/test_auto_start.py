@@ -19,9 +19,7 @@ from src.settings import settings
 from test.support import wait_until
 
 FIRST_PACKET_PATTERN = b"\x09\x08\x00"
-CLIENT_PROBE_FIXTURE = (
-    Path(__file__).parent / "fixtures" / "client_probe_packets.yaml"
-)
+CLIENT_PROBE_FIXTURE = Path(__file__).parent / "fixtures" / "client_probe_packets.yaml"
 
 
 def _load_client_probe_shapes():

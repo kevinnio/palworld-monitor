@@ -20,6 +20,7 @@ from src.setup_wizard import (
     interactive_setup,
     print_web_link,
 )
+
 # `_absolute` is the logging module's, because the log folder is the path a user
 # supplies for logging; the app folder resolves a user-supplied path the same way.
 from src.logging_setup import (
@@ -89,7 +90,9 @@ def _determine_settings_path(explicit_settings, app_dir):
         return explicit_settings, None
 
     settings_path = os.path.join(app_dir, SETTINGS_FILE_NAME)
-    legacy = os.path.abspath(os.path.join(os.path.dirname(__file__), SETTINGS_FILE_NAME))
+    legacy = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), SETTINGS_FILE_NAME)
+    )
     missing = not os.path.exists(settings_path)
     if legacy != os.path.abspath(settings_path) and missing and os.path.exists(legacy):
         return legacy, f"Reading {legacy}; move it to {settings_path} and restart."
@@ -165,7 +168,9 @@ def main():
     args.logDir = paths.log_dir
 
     app_dir, active_log_config = enter_app_folder_and_start_logging(paths)
-    settings_path, settings_note = _determine_settings_path(paths.settings_path, app_dir)
+    settings_path, settings_note = _determine_settings_path(
+        paths.settings_path, app_dir
+    )
     if settings_note:
         logging.warning(settings_note)
     logging.getLogger("werkzeug").setLevel(logging.ERROR)

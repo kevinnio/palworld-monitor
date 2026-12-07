@@ -15,43 +15,65 @@ def build_parser():
     )
     parser.add_argument("--settings", metavar="PATH", help="Path to settings.yaml")
     parser.add_argument(
-        "--app-dir", dest="appDir", metavar="PATH",
+        "--app-dir",
+        dest="appDir",
+        metavar="PATH",
         help="Folder the app keeps its files in: settings.yaml, logs, player data "
         "(default: the folder holding the exe, the project root from source)",
     )
 
     # Palworld server
     parser.add_argument(
-        "--exe-path", dest="palworldServerExePath", metavar="PATH", help="Path to PalServer.exe"
+        "--exe-path",
+        dest="palworldServerExePath",
+        metavar="PATH",
+        help="Path to PalServer.exe",
     )
     parser.add_argument(
-        "--admin-password", dest="palworldServerAdminPassword", metavar="PASS",
+        "--admin-password",
+        dest="palworldServerAdminPassword",
+        metavar="PASS",
         help="Palworld REST admin password",
     )
     parser.add_argument(
         "--host", dest="palworldServerHost", metavar="HOST", help="Palworld server host"
     )
     parser.add_argument(
-        "--server-port", dest="palworldServerPort", type=int, metavar="PORT",
+        "--server-port",
+        dest="palworldServerPort",
+        type=int,
+        metavar="PORT",
         help="Palworld game server port",
     )
     parser.add_argument(
-        "--polling-rate", dest="pollingRate", type=int, metavar="SEC",
+        "--polling-rate",
+        dest="pollingRate",
+        type=int,
+        metavar="SEC",
         help="Seconds between status polls",
     )
     parser.add_argument(
-        "--use-lgsm", dest="useLGSM", action="store_true", default=None,
+        "--use-lgsm",
+        dest="useLGSM",
+        action="store_true",
+        default=None,
         help="Start/stop through a LinuxGSM script (--exe-path points to the LGSM script) "
         "instead of launching PalServer directly",
     )
 
     # Web server
     parser.add_argument(
-        "--no-web", dest="useWebServer", action="store_false", default=None,
+        "--no-web",
+        dest="useWebServer",
+        action="store_false",
+        default=None,
         help="Disable the web admin UI",
     )
     parser.add_argument(
-        "--web-port", dest="webServerPort", type=int, metavar="PORT",
+        "--web-port",
+        dest="webServerPort",
+        type=int,
+        metavar="PORT",
         help="Web admin UI port",
     )
     parser.add_argument(
@@ -63,21 +85,32 @@ def build_parser():
 
     # Features
     parser.add_argument(
-        "--no-auto-start", dest="autoStart", action="store_false", default=None,
+        "--no-auto-start",
+        dest="autoStart",
+        action="store_false",
+        default=None,
         help="Disable auto-start on UDP probe",
     )
     parser.add_argument(
-        "--no-auto-stop", dest="autoStop", action="store_false", default=None,
+        "--no-auto-stop",
+        dest="autoStop",
+        action="store_false",
+        default=None,
         help="Disable auto-stop when server is empty",
     )
     parser.add_argument(
-        "--no-update-check", dest="updateCheck", action="store_false", default=None,
+        "--no-update-check",
+        dest="updateCheck",
+        action="store_false",
+        default=None,
         help="Disable the startup check for a newer release",
     )
 
     # Logging
     parser.add_argument(
-        "--log-dir", dest="logDir", metavar="PATH",
+        "--log-dir",
+        dest="logDir",
+        metavar="PATH",
         help="Folder for log files (default: logs/ inside the app folder)",
     )
 

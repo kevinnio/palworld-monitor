@@ -138,7 +138,9 @@ class Settings:
 
     def _ensure_session_secret_key(self, settings_file_path):
         """Load or generate a session secret key."""
-        key_file = os.path.join(os.path.dirname(settings_file_path), "session_secret.key")
+        key_file = os.path.join(
+            os.path.dirname(settings_file_path), "session_secret.key"
+        )
         try:
             if os.path.exists(key_file):
                 with open(key_file, "r") as f:
@@ -156,7 +158,9 @@ class Settings:
         try:
             with open(key_file, "w") as f:
                 f.write(self.sessionSecretKey)
-            logging.info("Auto-generated sessionSecretKey and saved to session_secret.key")
+            logging.info(
+                "Auto-generated sessionSecretKey and saved to session_secret.key"
+            )
         except OSError:
             pass
 
@@ -305,7 +309,9 @@ class Settings:
         try:
             max_bytes = parse_size(max_size)
         except (TypeError, ValueError, OverflowError) as exc:
-            errors.append(f"logMaxSize {exc} (write it as bytes, or a size like \"5 MB\")")
+            errors.append(
+                f'logMaxSize {exc} (write it as bytes, or a size like "5 MB")'
+            )
         else:
             if max_bytes < MIN_LOG_SIZE_BYTES:
                 errors.append(
