@@ -28,6 +28,26 @@ uv sync             # install deps
 uv run poe start    # same interactive first-run setup
 ```
 
+### Commands
+
+Every Python command runs through `uv`. The tasks are defined in
+[`pyproject.toml`](pyproject.toml).
+
+| Command | What it runs |
+|---------|--------------|
+| `uv run poe start` | The app: `python -m src.main` |
+| `uv run poe test` | Unit and integration tests, excluding `test/e2e/` |
+| `uv run poe smoke` | End-to-end smoke tests against the dummy PalServer |
+| `uv run poe lint` | `ruff check src/ test/` |
+| `uv run poe format` | `ruff format src/ test/` |
+| `uv run poe build-exe` | Windows executable in `dist/` |
+
+`poe test` and `poe smoke` run in CI on every push and pull request to `main`,
+on Windows and Linux. The smoke suite is destructive: it kills PalServer
+processes and frees ports 8211–8213 — run it only on a disposable host with no
+real PalServer or unrelated service on those ports. Setup steps and test details:
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Using the dashboard
 
 - Watch server state and players: name, Steam ID, level, online/offline.
@@ -73,14 +93,15 @@ keeps reading it and prints where to move it.
 | Setting (YAML) | CLI flag | Description |
 |-----------------|----------|-------------|
 | — | `--app-dir PATH` | Folder the app keeps its files in (default: next to the app) |
-| — | `--settings PATH` | Path to an alternate `settings.yaml` |
+| — | `--settings PATH` | Path to an alternate `settings.yaml` (also `PALWORLD_MONITOR_SETTINGS`) |
 | `palserver.exePath` ⚑ | `--exe-path PATH` | Full path to PalServer executable (or, with LGSM, the LGSM instance script) |
 | `palserver.adminPassword` ⚑ | `--admin-password PASS` | Admin password from your server's `PalWorldSettings.ini` |
 | `web.password` ⚑ | `--web-password PASS` | Password for the web admin interface |
-| `palserver.host` | `--host HOST` | Palworld server host (default `127.0.0.1`) |
+| `palserver.host` | `--host HOST` | Palworld server host (built-in default `localhost`; first-run setup writes `127.0.0.1`) |
 | `palserver.port` | `--server-port PORT` | Palworld game server port (default `8211`); also watched for incoming connections |
 | `palserver.restPort` | — | PalServer REST API port (default `8212`) |
 | `palserver.pollingRate` | `--polling-rate SEC` | Seconds between status polls (default `5`) |
+| `palserver.exeArguments` | — | Arguments appended to the PalServer command line (default `-useperfthreads -NoAsyncLoadingThread -UseMultithreadForDS -NumberOfWorkerThreadsServer=16 -restapi`) |
 | `palserver.useLGSM` | `--use-lgsm` | Manage the server through a LinuxGSM script (Linux only; see below) |
 | `web.enabled` | `--no-web` | Disable the web admin UI |
 | `web.port` | `--web-port PORT` | Web admin UI port (default `8213`) |
@@ -90,8 +111,14 @@ keeps reading it and prints where to move it.
 | `features.autoStart` | `--no-auto-start` | Disable auto-start when a player connects |
 | `features.autoStop` | `--no-auto-stop` | Disable auto-stop when the server is empty |
 | `features.playerTracking` | — | Track online/offline players. Important: for banning to work properly, `Pal/Saved/SaveGames/banlist.txt` must be writable by the account running the monitor |
-| `autoStop.stopDelay` | — | Seconds of an empty server before auto-stop (default `600`) |
-| `security.rateLimitEnabled` | — | Enable request rate limiting |
+| `autoStop.stopDelay` | — | Seconds of an empty server before auto-stop (built-in default `120`; first-run setup writes `600`) |
+| `security.sessionSecretKey` | — | Key that signs the web session cookie. Leave `null`: the app generates one and saves it to `session_secret.key` next to `settings.yaml` |
+| `security.sessionTimeout` | — | Seconds a logged-in web session stays valid (default `3600`) |
+| `security.maxLoginAttempts` | — | Failed logins from one IP before the web UI locks it out (default `5`) |
+| `security.lockoutDuration` | — | Seconds a login lockout lasts (default `300`) |
+| `security.rateLimitEnabled` | — | Enable request rate limiting (default `true`; the login page is exempt) |
+| `security.rateLimitRequests` | — | Requests allowed per window per client IP (default `100`) |
+| `security.rateLimitWindow` | — | Rate-limit window in seconds (default `60`) |
 | `logging.dir` | `--log-dir PATH` | Folder for log files (default: `logs/` inside the app folder) |
 | `logging.maxSize` | — | Size of one log file before it rotates (default 5 MB) |
 | `logging.backupCount` | — | Rotated log files to keep (default 10) |
@@ -99,8 +126,13 @@ keeps reading it and prints where to move it.
 | `logging.compress` | — | Turn backup compression off (default `true`) |
 | `logging.retentionDays` | — | Days of old logs to keep (default 30, `0` keeps them all) |
 
-⚑ = required on first run. Passwords are masked in logs. Most settings have a
-CLI flag too (run with `--help`); the `logging.*` settings are file-only.
+⚑ = required on first run. Passwords are masked in logs. `--help` lists every
+flag; the table above covers them all. Of the `logging.*` settings only
+`logging.dir` has a flag (`--log-dir`), the rest are file-only.
+
+First-run setup writes the `security.*` and `logging.*` blocks with the defaults
+above; `palserver.host` and `autoStop.stopDelay` are the two keys where what it
+writes differs from the built-in default, as their rows say.
 
 ### Logs
 
