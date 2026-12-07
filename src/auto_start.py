@@ -25,6 +25,10 @@ from src.lifecycle.messages import LifecycleState
 from src.palworld_control import PalWorldController
 from src.settings import settings
 
+# Known Palworld client UDP handshake prefixes (tracked in
+# test/fixtures/client_probe_packets.yaml).
+PLAYER_CONNECTION_PREFIXES = (b"\x09\x08\x00",)
+
 
 class AutoStartManager:
     def __init__(
@@ -152,7 +156,7 @@ class AutoStartManager:
 
     def _is_player_connection_packet(self, data):
         """Check if the received data is a player connection packet."""
-        return data.startswith(b"\x09\x08\x00")
+        return data.startswith(PLAYER_CONNECTION_PREFIXES)
 
     def listen_palworld_access_core(self):
         """Listen while stopped, re-arming when a start request is rejected."""

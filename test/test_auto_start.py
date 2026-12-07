@@ -6,15 +6,34 @@ and committed lifecycle subscriptions.
 import logging
 import socket
 import threading
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from src.auto_start import AutoStartManager
+import pytest
+import yaml
+
+from src.auto_start import AutoStartManager, PLAYER_CONNECTION_PREFIXES
 from src.events import Event, EventBus
 from src.lifecycle.messages import LifecycleState
 from src.settings import settings
 from test.support import wait_until
 
 FIRST_PACKET_PATTERN = b"\x09\x08\x00"
+CLIENT_PROBE_FIXTURE = (
+    Path(__file__).parent / "fixtures" / "client_probe_packets.yaml"
+)
+
+
+def _load_client_probe_shapes():
+    data = yaml.safe_load(CLIENT_PROBE_FIXTURE.read_text(encoding="utf-8"))
+    return [
+        pytest.param(
+            bytes.fromhex(shape["prefix"]),
+            bytes.fromhex(shape["sample_packet"]),
+            id=shape["id"],
+        )
+        for shape in data["shapes"]
+    ]
 
 
 class TestAutoStartSubscriptions:
@@ -117,6 +136,14 @@ class TestAutoStartPacketDetection:
 
         manager = AutoStartManager(None, EventBus())
         assert manager._is_player_connection_packet(os.urandom(100)) is False
+
+    @pytest.mark.parametrize(("prefix", "packet"), _load_client_probe_shapes())
+    def test_captured_client_probe_shapes(self, mock_settings, prefix, packet):
+        """Every tracked client probe shape is supported by auto-start."""
+        manager = AutoStartManager(None, EventBus())
+        assert prefix in PLAYER_CONNECTION_PREFIXES
+        assert packet.startswith(prefix)
+        assert manager._is_player_connection_packet(packet) is True
 
 
 class TestAutoStartSocketHandling:
