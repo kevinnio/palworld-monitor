@@ -12,12 +12,14 @@
 # copies or substantial portions of the Software.
 
 import yaml
+import difflib
 import logging
 import math
 import os
 import re
 import shutil
 import secrets
+from dataclasses import dataclass
 
 PALWORLD_EXE_ARGUMENTS = (
     "-useperfthreads -NoAsyncLoadingThread -UseMultithreadForDS "
@@ -55,6 +57,37 @@ DEFAULT_LOG_SETTINGS = {
     "logRotate": True,
     "logCompress": True,
     "logRetentionDays": 30,
+}
+
+# What the app starts with when `settings.yaml` says nothing about a setting.
+#
+# `autoStopDelay` is 600 here, the same number README.md documents for
+# `autoStop.stopDelay` (README.md:93, "Seconds of an empty server before
+# auto-stop (default `600`)") and the number `src/settings.yaml.example` ships.
+# An install that never writes the key must get the delay the documentation
+# promises: see `test/test_settings.py::test_documented_auto_stop_delay_is_the_code_default`.
+DEFAULT_SETTINGS = {
+    "palworldServerExePath": None,
+    "palworldExeArguments": PALWORLD_EXE_ARGUMENTS,
+    "palworldServerHost": "localhost",
+    "palworldServerPort": 8211,
+    "palworldRESTPort": 8212,
+    "palworldServerAdminPassword": None,
+    "useLGSM": False,
+    "useWebServer": True,
+    "webServerPort": 8213,
+    "controlServerThroughWeb": True,
+    "showServerIPAddress": False,
+    "autoStart": True,
+    "autoStop": True,
+    "autoStopDelay": 600,
+    "updateCheck": True,
+    "enablePlayerTracking": True,
+    "pollingRate": 5,
+    "webUsername": "admin",
+    "webPassword": None,
+    **DEFAULT_SECURITY_SETTINGS,
+    **DEFAULT_LOG_SETTINGS,
 }
 
 _SIZE_UNITS = {
@@ -97,35 +130,200 @@ def parse_size(value):
     return int(size)
 
 
+# The key paths `settings.yaml` is written with, and the flat setting name each
+# one fills. Nothing else is accepted, so a key outside this table changes
+# nothing — and says so: see `_find_ignored_keys`.
+NESTED_KEY_MAPPING = {
+    "palserver": {
+        "exePath": "palworldServerExePath",
+        "host": "palworldServerHost",
+        "port": "palworldServerPort",
+        "adminPassword": "palworldServerAdminPassword",
+        "useLGSM": "useLGSM",
+        "restPort": "palworldRESTPort",
+        "pollingRate": "pollingRate",
+        "exeArguments": "palworldExeArguments",
+    },
+    "web": {
+        "enabled": "useWebServer",
+        "port": "webServerPort",
+        "username": "webUsername",
+        "password": "webPassword",
+        "controlServer": "controlServerThroughWeb",
+        "showServerIP": "showServerIPAddress",
+    },
+    "features": {
+        "playerTracking": "enablePlayerTracking",
+        "autoStart": "autoStart",
+        "autoStop": "autoStop",
+        "updateCheck": "updateCheck",
+    },
+    "autoStop": {
+        "stopDelay": "autoStopDelay",
+    },
+    "security": {
+        "sessionSecretKey": "sessionSecretKey",
+        "sessionTimeout": "sessionTimeout",
+        "maxLoginAttempts": "maxLoginAttempts",
+        "lockoutDuration": "lockoutDuration",
+        "rateLimitEnabled": "rateLimitEnabled",
+        "rateLimitRequests": "rateLimitRequests",
+        "rateLimitWindow": "rateLimitWindow",
+    },
+    "logging": {
+        "dir": "logDir",
+        "maxSize": "logMaxSize",
+        "backupCount": "logBackupCount",
+        "rotate": "logRotate",
+        "compress": "logCompress",
+        "retentionDays": "logRetentionDays",
+    },
+}
+
+# A plain value written at the top level, with a setting's own name, is taken as
+# that setting — `pollingRate: 3` works. Any other value shape is not.
+_SCALAR_TYPES = (str, int, bool, type(None))
+
+
+@dataclass(frozen=True)
+class IgnoredSettingKey:
+    """A key in a settings file whose value the loader dropped.
+
+    *path* is the key exactly as it was written, sections joined by dots.
+    *suggestion* is the accepted key it looks like, or None when the accepted
+    keys offer no obvious rename for it.
+    """
+
+    path: str
+    suggestion: str | None = None
+
+
+def _folded(name):
+    """A key name with what a user varies by accident removed: case, `_`, `-`, spaces."""
+    return re.sub(r"[-_\s]", "", str(name)).lower()
+
+
+def _index_accepted_keys():
+    """Point at every accepted key by the names a user might write for it.
+
+    A documented path and the flat name it fills both answer with the documented
+    path, so a report names the form the documentation lists. Leaf names are
+    indexed separately: a setting written under the wrong section (`stopDelay`
+    under `palserver:`) is found by its own name.
+    """
+    by_name = {}
+    by_leaf = {}
+    for domain, mapping in NESTED_KEY_MAPPING.items():
+        for nested_key, flat_key in mapping.items():
+            documented = f"{domain}.{nested_key}"
+            for written in (documented, flat_key):
+                by_name[_folded(written)] = documented
+                leaf = _folded(written.split(".")[-1])
+                by_leaf.setdefault(leaf, set()).add(documented)
+    return by_name, by_leaf
+
+
+_ACCEPTED_KEYS_BY_NAME, _ACCEPTED_KEYS_BY_LEAF = _index_accepted_keys()
+_ACCEPTED_LEAF_NAMES = list(_ACCEPTED_KEYS_BY_LEAF)
+# A setting's own name, written at the top level with a plain value, is a name
+# the app reads, so it is never reported.
+_FLAT_KEY_NAMES = {_folded(name) for name in DEFAULT_SETTINGS}
+
+
+def _accepted_key_for_leaf(leaf):
+    """The one accepted key whose own name is *leaf*, or None when several sections use it."""
+    matches = _ACCEPTED_KEYS_BY_LEAF.get(leaf, ())
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def _suggest_key(path):
+    """The accepted key *path* is a misspelling of, or None when none resembles it.
+
+    Ordered from a certain answer to a near miss: the same key with only its case
+    or separators varied, then a key accepted in exactly one place, then a name
+    close to it. Names only are compared, and only the key's own name for the
+    near miss — sharing a section is not a hint that a key belongs there.
+    """
+    folded = _folded(path)
+    if folded in _ACCEPTED_KEYS_BY_NAME:
+        return _ACCEPTED_KEYS_BY_NAME[folded]
+    leaf = folded.rsplit(".", 1)[-1]
+    suggestion = _accepted_key_for_leaf(leaf)
+    if suggestion:
+        return suggestion
+    near = difflib.get_close_matches(leaf, _ACCEPTED_LEAF_NAMES, n=1, cutoff=0.8)
+    return _accepted_key_for_leaf(near[0]) if near else None
+
+
+def _ignored_keys_below(path, value):
+    """The leaves under *path*, one report each: everything the loader drops there.
+
+    An unknown section is reported by the leaf the user meant (`server.exePath`
+    for `palserver.exePath`), so the line names a key they can move.
+    """
+    if not isinstance(value, dict) or not value:
+        return [IgnoredSettingKey(path)]
+    leaves = []
+    for key, nested in value.items():
+        leaves.extend(_ignored_keys_below(f"{path}.{key}", nested))
+    return leaves
+
+
+def _ignored_keys_in_section(domain, value):
+    """Keys under a known section that its mapping does not list."""
+    if not isinstance(value, dict):
+        # `logging: true` — a section holds settings, not a value.
+        return [IgnoredSettingKey(domain)]
+    ignored = []
+    for key, nested in value.items():
+        if key not in NESTED_KEY_MAPPING[domain]:
+            ignored.extend(_ignored_keys_below(f"{domain}.{key}", nested))
+    return ignored
+
+
+def _find_ignored_keys(data):
+    """Every key in a parsed settings file whose value the loader drops.
+
+    Mirrors `_load_nested_settings` key for key: each path here is a setting the
+    user wrote that never reaches the app, so its value has no effect. Nothing is
+    added to that list that the loader accepts — a valid setting is never
+    reported, and a reported key is never fatal.
+    """
+    ignored = []
+    for key, value in data.items():
+        if key in NESTED_KEY_MAPPING:
+            ignored.extend(_ignored_keys_in_section(key, value))
+        elif isinstance(value, _SCALAR_TYPES):
+            if _folded(key) not in _FLAT_KEY_NAMES:
+                ignored.append(IgnoredSettingKey(key))
+        else:
+            ignored.extend(_ignored_keys_below(key, value))
+    return [IgnoredSettingKey(item.path, _suggest_key(item.path)) for item in ignored]
+
+
+# Every line `_report_ignored_keys` writes starts with this, so a user searching
+# the log for what they got wrong finds all of it under one phrase.
+IGNORED_KEY_MESSAGE_PREFIX = "Ignoring settings key"
+
+
+def _report_ignored_keys(ignored):
+    """Say, one line per key, what the loader dropped from a settings file.
+
+    Names only, never values: a settings file is where the admin password and the
+    web password live, and these lines go to the console and the log file.
+    """
+    for item in ignored:
+        message = f"{IGNORED_KEY_MESSAGE_PREFIX} '{item.path}': its value is not used."
+        if item.suggestion:
+            message += f" Did you mean '{item.suggestion}'?"
+        logging.warning(message)
+
+
 class Settings:
     """Application settings held as attributes; item access mirrors attribute access."""
 
     def __init__(self):
-        vars(self).update(
-            {
-                "palworldServerExePath": None,
-                "palworldExeArguments": PALWORLD_EXE_ARGUMENTS,
-                "palworldServerHost": "localhost",
-                "palworldServerPort": 8211,
-                "palworldRESTPort": 8212,
-                "palworldServerAdminPassword": None,
-                "useLGSM": False,
-                "useWebServer": True,
-                "webServerPort": 8213,
-                "controlServerThroughWeb": True,
-                "showServerIPAddress": False,
-                "autoStart": True,
-                "autoStop": True,
-                "autoStopDelay": 120,
-                "updateCheck": True,
-                "enablePlayerTracking": True,
-                "pollingRate": 5,
-                "webUsername": "admin",
-                "webPassword": None,
-                **DEFAULT_SECURITY_SETTINGS,
-                **DEFAULT_LOG_SETTINGS,
-            }
-        )
+        vars(self).update(dict(DEFAULT_SETTINGS))
 
     def __getitem__(self, key):
         return getattr(self, key)
@@ -168,67 +366,25 @@ class Settings:
         """Load settings from nested YAML structure.
 
         Maps nested keys to expected flat keys for internal use.
-        """
-        mapping = {
-            "palserver": {
-                "exePath": "palworldServerExePath",
-                "host": "palworldServerHost",
-                "port": "palworldServerPort",
-                "adminPassword": "palworldServerAdminPassword",
-                "useLGSM": "useLGSM",
-                "restPort": "palworldRESTPort",
-                "pollingRate": "pollingRate",
-                "exeArguments": "palworldExeArguments",
-            },
-            "web": {
-                "enabled": "useWebServer",
-                "port": "webServerPort",
-                "username": "webUsername",
-                "password": "webPassword",
-                "controlServer": "controlServerThroughWeb",
-                "showServerIP": "showServerIPAddress",
-            },
-            "features": {
-                "playerTracking": "enablePlayerTracking",
-                "autoStart": "autoStart",
-                "autoStop": "autoStop",
-                "updateCheck": "updateCheck",
-            },
-            "autoStop": {
-                "stopDelay": "autoStopDelay",
-            },
-            "security": {
-                "sessionSecretKey": "sessionSecretKey",
-                "sessionTimeout": "sessionTimeout",
-                "maxLoginAttempts": "maxLoginAttempts",
-                "lockoutDuration": "lockoutDuration",
-                "rateLimitEnabled": "rateLimitEnabled",
-                "rateLimitRequests": "rateLimitRequests",
-                "rateLimitWindow": "rateLimitWindow",
-            },
-            "logging": {
-                "dir": "logDir",
-                "maxSize": "logMaxSize",
-                "backupCount": "logBackupCount",
-                "rotate": "logRotate",
-                "compress": "logCompress",
-                "retentionDays": "logRetentionDays",
-            },
-        }
 
+        Returns:
+            tuple: The flat settings to apply, and the keys of the same file the
+                loader dropped, from `_find_ignored_keys`. Both read one mapping,
+                so what is applied and what is reported cannot disagree.
+        """
         flat_settings = {}
 
-        for domain, domain_mapping in mapping.items():
+        for domain, domain_mapping in NESTED_KEY_MAPPING.items():
             if domain in data and isinstance(data[domain], dict):
                 for nested_key, flat_key in domain_mapping.items():
                     if nested_key in data[domain]:
                         flat_settings[flat_key] = data[domain][nested_key]
 
         for key, value in data.items():
-            if key not in mapping and isinstance(value, (str, int, bool, type(None))):
+            if key not in NESTED_KEY_MAPPING and isinstance(value, _SCALAR_TYPES):
                 flat_settings[key] = value
 
-        return flat_settings
+        return flat_settings, _find_ignored_keys(data)
 
     def readSettings(self, file_path):
         try:
@@ -237,10 +393,11 @@ class Settings:
                 if file_data is None:
                     file_data = {}
 
-                flat_settings = self._load_nested_settings(file_data)
+                flat_settings, ignored = self._load_nested_settings(file_data)
 
                 for key, value in flat_settings.items():
                     self[key] = value
+                _report_ignored_keys(ignored)
                 print("Settings loaded successfully.")
         except FileNotFoundError:
             logging.warning(f"Settings file not found: {file_path}")
