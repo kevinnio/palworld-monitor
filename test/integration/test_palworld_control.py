@@ -721,18 +721,27 @@ def _moderation_controller():
 
 
 @pytest.mark.parametrize(
-    "action,storage", [("ban_player", "add_ban"), ("unban_player", "remove_ban")]
+    "action,owner,outcome",
+    [("ban_player", "ban", True), ("unban_player", "unban", False)],
 )
-@pytest.mark.parametrize("api_success,storage_success", [(True, False), (False, True)])
-def test_moderation_reports_api_and_storage_failures(
-    action, storage, api_success, storage_success
-):
+def test_moderation_is_owned_by_the_ban_manager(action, owner, outcome):
+    """The facade hands the whole ban operation to its owner, REST included."""
     controller, client, banlist = _moderation_controller()
-    getattr(client, action).return_value = api_success
-    getattr(banlist, storage).return_value = storage_success
+    getattr(banlist, owner).return_value = outcome
 
-    assert getattr(controller, action)("steam_123") is False
-    assert getattr(banlist, storage).call_count == int(api_success)
+    assert getattr(controller, action)("steam_123") is outcome
+    assert getattr(banlist, owner).call_count == 1
+    assert client.ban_player.call_count == 0
+    assert client.unban_player.call_count == 0
+
+
+def test_sync_bans_is_owned_by_the_ban_manager():
+    controller, client, banlist = _moderation_controller()
+    report = object()
+    banlist.sync_with_server.return_value = report
+
+    assert controller.sync_bans() is report
+    assert client.get_banned_players.call_count == 0
 
 
 def settings_auto_stop_delay(harness):

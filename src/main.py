@@ -218,7 +218,7 @@ def main():
         client=client,
         process_manager=process_manager,
         player_manager=PlayerManager(bus=bus),
-        banlist_manager=BanlistManager(bus=bus),
+        banlist_manager=BanlistManager(bus=bus, client=client),
         bus=bus,
         telemetry_enabled=settings.useWebServer,
     )

@@ -255,3 +255,15 @@ class TestRestClient:
             mock_post.assert_called_once()
             _, kwargs = mock_post.call_args
             assert kwargs["json"] == {"userid": "123456789"}
+
+    def test_get_banned_players_is_unreadable_without_any_request(self, mock_settings):
+        """PalServer's REST API lists no bans, so the client must not invent them.
+
+        Returning None (not an empty list) is what keeps the ban owner from
+        rewriting `banlist.txt` against a list the server never gave.
+        """
+        with patch("requests.get") as mock_get, patch("requests.post") as mock_post:
+            assert RestClient().get_banned_players() is None
+
+        mock_get.assert_not_called()
+        mock_post.assert_not_called()

@@ -55,6 +55,10 @@ real PalServer or unrelated service on those ports. Setup steps and test details
   monitor's release tag, or its short commit hash for an untagged build.
 - Start or stop the server manually.
 - Kick, ban or unban players, including bans already stored by PalServer.
+- Synchronize the server's `banlist.txt` with what the server bans (**Sync
+  bans**). PalServer's REST API does not report its own ban list, so the
+  dashboard says when a change follows the server's answer without being
+  confirmed against that list.
 
 ### Dashboard screenshots
 

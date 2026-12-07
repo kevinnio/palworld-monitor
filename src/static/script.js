@@ -28,7 +28,7 @@ const byId = id => document.getElementById(id);
 
 const COPY_ICON_SVG = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 const CHECK_ICON_SVG = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>';
-const SERVER_BUSY_LABELS = { startServer: 'Starting…', stopServer: 'Stopping…', getStatus: 'Refreshing…' };
+const SERVER_BUSY_LABELS = { startServer: 'Starting…', stopServer: 'Stopping…', getStatus: 'Refreshing…', syncBans: 'Syncing…' };
 const PLAYER_BUSY_LABELS = { Kick: 'Kicking…', Ban: 'Banning…', Unban: 'Unbanning…' };
 const COMPLETED_VERBS = { Kick: 'kicked', Ban: 'banned', Unban: 'unbanned' };
 
@@ -486,7 +486,12 @@ async function handleServerAction(action, button = null) {
     await withButtonLoading(button, SERVER_BUSY_LABELS[action], async () => {
         try {
             const result = await postAction('/action', { action });
-            if (result) applySnapshot(result.data, result.autoStopDelay);
+            if (result) {
+                applySnapshot(result.data, result.autoStopDelay);
+                if (result.message) {
+                    setFeedback('actionFeedback', result.message, result.success ? 'success' : 'error');
+                }
+            }
         } catch (error) {
             console.error('Server request failed:', error);
             setFeedback('actionFeedback', 'Could not complete the server request. Try again.', 'error');

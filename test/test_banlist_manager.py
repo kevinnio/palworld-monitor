@@ -433,3 +433,257 @@ class TestBanlistManager:
             assert "# This is a comment" not in banned_ids
         finally:
             cleanup_temp_file(temp_file_path)
+
+
+class FakeBanServer:
+    """A PalServer stand-in whose ban set is readable.
+
+    PalServer's REST API has no endpoint listing bans, so a real
+    ``RestClient.get_banned_players()`` always answers None. This fake supplies
+    the ban set the reconciliation is written for.
+    """
+
+    def __init__(self, banned=(), accepts=True, readable=True):
+        self.banned = list(banned)
+        self.accepts = accepts
+        self.readable = readable
+        self.calls = []
+
+    def ban_player(self, player):
+        self.calls.append(("ban", player["steam_id"]))
+        if not self.accepts:
+            return False
+        self.banned.append(player["steam_id"])
+        return True
+
+    def unban_player(self, player):
+        self.calls.append(("unban", player["steam_id"]))
+        if not self.accepts:
+            return False
+        self.banned = [s for s in self.banned if s != player["steam_id"]]
+        return True
+
+    def get_banned_players(self):
+        return list(self.banned) if self.readable else None
+
+
+class TestBanOwnershipAndReconciliation:
+    """banlist.txt has one writer: every ban mutation goes through BanlistManager."""
+
+    NATIVE = "# Bans\nsteam_123,UID123\nsteam_456,UID456\n"
+
+    def managed(self, tmp_path, client, content=NATIVE):
+        """A manager over a real file, plus that file."""
+        path = tmp_path / "banlist.txt"
+        path.write_text(content)
+        return BanlistManager(EventBus(), str(path), client=client), path
+
+    def recorded(self, manager):
+        """Every ban event the manager publishes, in order."""
+        from src.events import Event
+
+        events = []
+        manager.bus.subscribe(
+            Event.BAN_ADDED, lambda data: events.append(("added", data["steam_id"]))
+        )
+        manager.bus.subscribe(
+            Event.BAN_REMOVED,
+            lambda data: events.append(("removed", data["steam_id"])),
+        )
+        return events
+
+    def test_apply_server_bans_converges_in_both_directions(self, tmp_path, caplog):
+        server = FakeBanServer(banned=["steam_123", "steam_789"])
+        manager, path = self.managed(tmp_path, server)
+        events = self.recorded(manager)
+
+        with caplog.at_level(logging.INFO):
+            report = manager.apply_server_bans(server.banned)
+
+        assert (report.ok, report.reconciled) == (True, True)
+        assert report.added == ["steam_789"]
+        assert report.removed == ["steam_456"]
+        assert path.read_text() == "# Bans\nsteam_123,UID123\nsteam_789\n"
+        assert events == [("removed", "steam_456"), ("added", "steam_789")]
+        assert "ban sync" in caplog.text
+
+    def test_apply_server_bans_leaves_a_matching_file_untouched(self, tmp_path):
+        manager, path = self.managed(tmp_path, FakeBanServer())
+
+        report = manager.apply_server_bans(["steam_456", "steam_123"])
+
+        assert (report.ok, report.added, report.removed) == (True, [], [])
+        assert path.read_text() == self.NATIVE
+
+    def test_apply_server_bans_drops_every_entry_the_server_no_longer_bans(
+        self, tmp_path
+    ):
+        content = "# Bans\nsteam_123,UID123\nsteam_123\nsteam_456\n"
+        manager, path = self.managed(tmp_path, FakeBanServer(), content=content)
+
+        report = manager.apply_server_bans([])
+
+        assert report.removed == ["steam_123", "steam_456"]
+        assert path.read_text() == "# Bans\n"
+
+    def test_apply_server_bans_without_a_server_list_writes_nothing(self, tmp_path):
+        manager, path = self.managed(tmp_path, FakeBanServer())
+        events = self.recorded(manager)
+
+        report = manager.apply_server_bans(None)
+
+        assert (report.ok, report.reconciled) == (False, False)
+        assert "not readable" in report.reason
+        assert path.read_text() == self.NATIVE
+        assert events == []
+
+    def test_apply_server_bans_ignores_ids_that_cannot_be_stored(self, tmp_path):
+        manager, path = self.managed(tmp_path, FakeBanServer())
+
+        report = manager.apply_server_bans(
+            ["steam_789,UID789", "steam_123", "steam_789"]
+        )
+
+        assert report.ok is True
+        assert report.added == ["steam_789"]
+        assert report.removed == ["steam_456"]
+        assert path.read_text() == "# Bans\nsteam_123,UID123\nsteam_789\n"
+
+    def test_unverified_write_restores_the_previous_banlist(self, tmp_path):
+        manager, path = self.managed(tmp_path, FakeBanServer())
+        reads = [
+            self.NATIVE.splitlines(keepends=True),
+            ["stale\n"],
+            self.NATIVE.splitlines(keepends=True),
+        ]
+
+        with patch.object(manager, "_read_lines", side_effect=reads):
+            report = manager.apply_server_bans(["steam_123", "steam_789"])
+
+        assert report.ok is False
+        assert "verified" in report.reason
+        assert path.read_text() == self.NATIVE
+
+    def test_sync_reports_the_server_list_and_leaves_the_file_alone(self, tmp_path):
+        """The sync path is complete; PalServer gives no ban list to converge with."""
+        manager, path = self.managed(tmp_path, FakeBanServer(readable=False))
+
+        report = manager.sync_with_server()
+
+        assert (report.ok, report.reason) == (False, "server ban list is not readable")
+        assert path.read_text() == self.NATIVE
+
+    def test_ban_writes_the_file_after_the_server_accepts(self, tmp_path):
+        server = FakeBanServer(banned=["steam_123"])
+        manager, path = self.managed(tmp_path, server)
+        events = self.recorded(manager)
+
+        assert manager.ban("steam_789") is True
+
+        assert ("ban", "steam_789") in server.calls
+        assert path.read_text() == self.NATIVE + "steam_789\n"
+        assert events == [("added", "steam_789")]
+
+    def test_refused_server_ban_writes_nothing(self, tmp_path):
+        server = FakeBanServer(accepts=False)
+        manager, path = self.managed(tmp_path, server)
+        events = self.recorded(manager)
+
+        assert manager.ban("steam_789") is False
+
+        assert path.read_text() == self.NATIVE
+        assert events == []
+
+    def test_unban_reconciles_the_file_with_the_server(self, tmp_path):
+        server = FakeBanServer(banned=["steam_123", "steam_456"])
+        manager, path = self.managed(tmp_path, server)
+        events = self.recorded(manager)
+
+        assert manager.unban("steam_123") is True
+
+        assert ("unban", "steam_123") in server.calls
+        assert path.read_text() == "# Bans\nsteam_456,UID456\n"
+        assert events == [("removed", "steam_123")]
+
+    def test_unban_fails_when_the_server_keeps_banning_the_player(self, tmp_path):
+        """A 200 that leaves the player banned is not an unban."""
+
+        class KeepsBanning(FakeBanServer):
+            def unban_player(self, player):
+                self.calls.append(("unban", player["steam_id"]))
+                return True
+
+        server = KeepsBanning(banned=["steam_123"])
+        manager, path = self.managed(tmp_path, server)
+        events = self.recorded(manager)
+
+        assert manager.unban("steam_123") is False
+
+        assert manager.is_banned("steam_123") is True
+        # Everything the server does ban stays; the file converges on it.
+        assert path.read_text() == "# Bans\nsteam_123,UID123\n"
+        assert events == [("removed", "steam_456")]
+
+    def test_unban_without_a_server_list_drops_only_the_target(self, tmp_path, caplog):
+        server = FakeBanServer(banned=["steam_123", "steam_456"], readable=False)
+        manager, path = self.managed(tmp_path, server)
+
+        with caplog.at_level(logging.WARNING):
+            assert manager.unban("steam_123") is True
+
+        assert path.read_text() == "# Bans\nsteam_456,UID456\n"
+        assert "was not reconciled" in caplog.text
+
+    def test_refused_server_unban_writes_nothing(self, tmp_path):
+        server = FakeBanServer(accepts=False)
+        manager, path = self.managed(tmp_path, server)
+        events = self.recorded(manager)
+
+        assert manager.unban("steam_123") is False
+
+        assert path.read_text() == self.NATIVE
+        assert events == []
+
+    @pytest.mark.parametrize("action", ["ban", "unban"])
+    def test_ban_needs_a_rest_client(self, tmp_path, action):
+        manager, path = self.managed(tmp_path, client=None)
+
+        assert getattr(manager, action)("steam_123") is False
+        assert path.read_text() == self.NATIVE
+
+    @pytest.mark.parametrize("action", ["ban", "unban"])
+    def test_invalid_id_never_reaches_the_server(self, tmp_path, action):
+        server = FakeBanServer()
+        manager, path = self.managed(tmp_path, server)
+
+        assert getattr(manager, action)("steam_123,UID") is False
+
+        assert server.calls == []
+        assert path.read_text() == self.NATIVE
+
+    def test_reconcile_publishes_outside_the_file_lock(self, tmp_path):
+        import threading
+
+        from src.events import Event
+
+        server = FakeBanServer(banned=["steam_789"])
+        manager, path = self.managed(tmp_path, server)
+        read_done = threading.Event()
+        observed = []
+
+        def subscriber(data):
+            # A notification that held the file lock would block this reader.
+            worker = threading.Thread(
+                target=lambda: (manager.get_banned_players(), read_done.set())
+            )
+            worker.start()
+            observed.append(read_done.wait(1))
+            worker.join(timeout=1)
+
+        manager.bus.subscribe(Event.BAN_REMOVED, subscriber)
+        report = manager.apply_server_bans(server.banned)
+
+        assert report.ok is True
+        assert report.removed == ["steam_123", "steam_456"]
+        assert observed == [True] * len(report.removed)
+        assert path.read_text() == "# Bans\nsteam_789\n"
