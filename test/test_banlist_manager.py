@@ -225,7 +225,9 @@ class TestBanlistManager:
 
     def test_banlist_access_probe_does_not_retry_permission_error(self, tmp_path):
         path = tmp_path / "banlist.txt"
-        with patch("src.banlist_manager.os.open", side_effect=PermissionError) as open_file:
+        with patch(
+            "src.banlist_manager.os.open", side_effect=PermissionError
+        ) as open_file:
             assert BanlistManager._is_writable(str(path)) is False
         open_file.assert_called_once()
         assert list(tmp_path.iterdir()) == []

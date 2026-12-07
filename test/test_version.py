@@ -57,10 +57,16 @@ def test_frozen_build_reads_packaged_version_only(tmp_path, monkeypatch, version
 @pytest.mark.parametrize(
     ("remote", "slug"),
     [
-        ("https://github.com/kevinnio/palworld-monitor.git", "kevinnio/palworld-monitor"),
+        (
+            "https://github.com/kevinnio/palworld-monitor.git",
+            "kevinnio/palworld-monitor",
+        ),
         ("https://github.com/kevinnio/palworld-monitor", "kevinnio/palworld-monitor"),
         ("git@github.com:kevinnio/palworld-monitor.git", "kevinnio/palworld-monitor"),
-        ("ssh://git@github.com/kevinnio/palworld-monitor.git", "kevinnio/palworld-monitor"),
+        (
+            "ssh://git@github.com/kevinnio/palworld-monitor.git",
+            "kevinnio/palworld-monitor",
+        ),
         ("https://github.com/owner/repo.git/", "owner/repo"),
         ("HTTPS://GITHUB.COM/owner/repo.git", "owner/repo"),
         ("not-a-url", None),
@@ -137,7 +143,9 @@ def test_frozen_build_reads_packaged_repo_only(tmp_path, monkeypatch):
         get_release_repo.cache_clear()
 
 
-@pytest.mark.parametrize("slug", ["gitlab.com/owner/repo", "owner/repo/extra", "owner/../repo"])
+@pytest.mark.parametrize(
+    "slug", ["gitlab.com/owner/repo", "owner/repo/extra", "owner/../repo"]
+)
 def test_frozen_build_rejects_a_hostile_packaged_slug(tmp_path, monkeypatch, slug):
     monkeypatch.setattr("sys.frozen", True, raising=False)
     monkeypatch.setattr("sys._MEIPASS", str(tmp_path), raising=False)

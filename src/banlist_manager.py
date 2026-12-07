@@ -46,7 +46,12 @@ class BanlistManager:
             possible_paths = [
                 os.path.join(server_dir, "Pal", "Saved", "SaveGames", "banlist.txt"),
                 os.path.join(
-                    server_dir, "serverfiles", "Pal", "Saved", "SaveGames", "banlist.txt"
+                    server_dir,
+                    "serverfiles",
+                    "Pal",
+                    "Saved",
+                    "SaveGames",
+                    "banlist.txt",
                 ),
                 os.path.join(
                     server_dir, "Pal", "Saved", "SaveGames", "0", "banlist.txt"

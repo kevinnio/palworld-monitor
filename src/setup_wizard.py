@@ -29,7 +29,9 @@ def auto_detect_palserver():
                 steam_path = winreg.QueryValueEx(key, "SteamPath")[0]
                 steam_path = steam_path.replace("/", "\\")
                 candidates.append(
-                    os.path.join(steam_path, "steamapps", "common", "PalServer", "PalServer.exe")
+                    os.path.join(
+                        steam_path, "steamapps", "common", "PalServer", "PalServer.exe"
+                    )
                 )
                 winreg.CloseKey(key)
                 break
@@ -41,10 +43,14 @@ def auto_detect_palserver():
     # Common install paths
     pf_x86 = os.environ.get("ProgramFiles(x86)", "C:\\Program Files (x86)")
     pf = os.environ.get("ProgramFiles", "C:\\Program Files")
-    candidates.extend([
-        os.path.join(pf_x86, "Steam", "steamapps", "common", "PalServer", "PalServer.exe"),
-        os.path.join(pf, "PalServer", "PalServer.exe"),
-    ])
+    candidates.extend(
+        [
+            os.path.join(
+                pf_x86, "Steam", "steamapps", "common", "PalServer", "PalServer.exe"
+            ),
+            os.path.join(pf, "PalServer", "PalServer.exe"),
+        ]
+    )
 
     for path in candidates:
         if os.path.isfile(path):
@@ -77,7 +83,9 @@ def _find_palserver_ini(exe_path):
     for root in roots:
         default_ini = os.path.join(root, "DefaultPalWorldSettings.ini")
         if os.path.isfile(default_ini):
-            ini_path = os.path.join(root, "Pal", "Saved", "Config", "WindowsServer", "PalWorldSettings.ini")
+            ini_path = os.path.join(
+                root, "Pal", "Saved", "Config", "WindowsServer", "PalWorldSettings.ini"
+            )
             os.makedirs(os.path.dirname(ini_path), exist_ok=True)
             shutil.copy(default_ini, ini_path)
             return ini_path
@@ -242,7 +250,9 @@ def interactive_setup(settings_path, detected_exe, use_lgsm=False):
         print()
         print("  Could not auto-configure PalWorldSettings.ini.")
         print("  Make sure REST API is enabled:")
-        print("    RESTAPIEnabled=True, RESTAPIPort=8212, AdminPassword=<your password>")
+        print(
+            "    RESTAPIEnabled=True, RESTAPIPort=8212, AdminPassword=<your password>"
+        )
         print()
 
     # Web password — reuse admin password if available and user accepts

@@ -75,9 +75,7 @@ def newer_release(current: str, latest: str) -> bool:
     return latest_version > current_version
 
 
-def fetch_latest_release(
-    repo, get=requests.get, timeout=RELEASES_API_TIMEOUT_SECONDS
-):
+def fetch_latest_release(repo, get=requests.get, timeout=RELEASES_API_TIMEOUT_SECONDS):
     """Return `(tag_name, html_url)` for the latest release, or `(None, None)`.
 
     Any failure — offline, rate-limited, an HTTP error, a malformed body, or a

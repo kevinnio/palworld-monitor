@@ -42,7 +42,7 @@ Explore the project before making changes. Uses `uv` for dependencies and comman
 ## Constraints
 
 - Must run on the same host as the Palworld server (needs process spawn/kill access).
-- Only `pytest` for CI. No linter/typecheck step.
+- CI runs `uv run poe lint`, `uv run poe format-check`, `uv run poe test` and `uv run poe smoke` on every OS in the matrix. There is no typecheck step.
 
 ## Commits
 
