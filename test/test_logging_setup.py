@@ -1,7 +1,8 @@
 """
-Tests for the logging setup in src/main.py: append-only log files, size-based
-rotation with gzipped backups, retention, path resolution, and the fallback to
-console-only logging when the log folder can't be written.
+Tests for the logging setup in src/logging_setup.py and the app-folder resolution
+in src/main.py: append-only log files, size-based rotation with gzipped backups,
+retention, path resolution, and the fallback to console-only logging when the log
+folder can't be written.
 """
 
 import gzip
@@ -19,18 +20,20 @@ import yaml
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from src.cli import apply_overrides, parse_args
-from src.main import (
-    _APP_HANDLER_FLAG,
-    APP_DIR_ENV,
+from src.logging_setup import (
     LOG_FILE_NAME,
-    SETTINGS_ENV,
     LogConfig,
+    _APP_HANDLER_FLAG,
     _absolute,
-    _determine_settings_path,
     _log_config,
     _release_app_handlers,
     _resolve_log_dir,
     configure_logging,
+)
+from src.main import (
+    APP_DIR_ENV,
+    SETTINGS_ENV,
+    _determine_settings_path,
     enter_app_dir,
     enter_app_folder_and_start_logging,
     resolve_app_dir,
@@ -317,7 +320,7 @@ class TestRotationAndCompression:
     def test_the_sweep_runs_without_any_record(self, logging_sandbox, monkeypatch):
         # The interval is read when the sweep thread starts waiting, so patch it
         # before configuring.
-        monkeypatch.setattr("src.main.BACKUP_SWEEP_INTERVAL_SECONDS", 0.05)
+        monkeypatch.setattr("src.logging_setup.BACKUP_SWEEP_INTERVAL_SECONDS", 0.05)
         configure_logging(
             config_for(logging_sandbox.log_dir, max_bytes=10_000_000, retention_days=30)
         )

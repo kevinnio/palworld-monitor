@@ -41,7 +41,13 @@ AREAS = (
     ),
     (
         "settings-setup",
-        ("src/settings.py", "src/cli.py", "src/setup_wizard.py", "src/main.py"),
+        (
+            "src/settings.py",
+            "src/cli.py",
+            "src/setup_wizard.py",
+            "src/main.py",
+            "src/logging_setup.py",
+        ),
         "H1–H3, H10, E3, E5, E6, E13, E22–E25, E29",
     ),
     (
