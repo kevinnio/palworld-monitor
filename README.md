@@ -101,6 +101,7 @@ keeps reading it and prints where to move it.
 | `palserver.port` | `--server-port PORT` | Palworld game server port (default `8211`); also watched for incoming connections |
 | `palserver.restPort` | — | PalServer REST API port (default `8212`) |
 | `palserver.pollingRate` | `--polling-rate SEC` | Seconds between status polls (default `5`) |
+| `palserver.exeArguments` | — | Arguments appended to the PalServer command line (default `-useperfthreads -NoAsyncLoadingThread -UseMultithreadForDS -NumberOfWorkerThreadsServer=16 -restapi`) |
 | `palserver.useLGSM` | `--use-lgsm` | Manage the server through a LinuxGSM script (Linux only; see below) |
 | `web.enabled` | `--no-web` | Disable the web admin UI |
 | `web.port` | `--web-port PORT` | Web admin UI port (default `8213`) |
@@ -111,7 +112,13 @@ keeps reading it and prints where to move it.
 | `features.autoStop` | `--no-auto-stop` | Disable auto-stop when the server is empty |
 | `features.playerTracking` | — | Track online/offline players. Important: for banning to work properly, `Pal/Saved/SaveGames/banlist.txt` must be writable by the account running the monitor |
 | `autoStop.stopDelay` | — | Seconds of an empty server before auto-stop (built-in default `120`; first-run setup writes `600`) |
-| `security.rateLimitEnabled` | — | Enable request rate limiting |
+| `security.sessionSecretKey` | — | Key that signs the web session cookie. Leave `null`: the app generates one and saves it to `session_secret.key` next to `settings.yaml` |
+| `security.sessionTimeout` | — | Seconds a logged-in web session stays valid (default `3600`) |
+| `security.maxLoginAttempts` | — | Failed logins from one IP before the web UI locks it out (default `5`) |
+| `security.lockoutDuration` | — | Seconds a login lockout lasts (default `300`) |
+| `security.rateLimitEnabled` | — | Enable request rate limiting (default `true`; the login page is exempt) |
+| `security.rateLimitRequests` | — | Requests allowed per window per client IP (default `100`) |
+| `security.rateLimitWindow` | — | Rate-limit window in seconds (default `60`) |
 | `logging.dir` | `--log-dir PATH` | Folder for log files (default: `logs/` inside the app folder) |
 | `logging.maxSize` | — | Size of one log file before it rotates (default 5 MB) |
 | `logging.backupCount` | — | Rotated log files to keep (default 10) |
@@ -122,6 +129,10 @@ keeps reading it and prints where to move it.
 ⚑ = required on first run. Passwords are masked in logs. `--help` lists every
 flag; the table above covers them all. Of the `logging.*` settings only
 `logging.dir` has a flag (`--log-dir`), the rest are file-only.
+
+First-run setup writes the `security.*` and `logging.*` blocks with the defaults
+above; `palserver.host` and `autoStop.stopDelay` are the two keys where what it
+writes differs from the built-in default, as their rows say.
 
 ### Logs
 
