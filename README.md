@@ -146,9 +146,9 @@ shows the same log lines, so under systemd `journalctl` works too.
 
 Nothing to maintain: history is kept across restarts, old entries are
 compressed and pruned on their own (at startup, on each rotation, and hourly),
-and the folder stays small even after months unattended. Want more detail?
-Start with `LOG_LEVEL=DEBUG`. The table above covers the knobs if you want to
-keep logs longer, larger, or in a different folder.
+and the folder stays small even after months unattended. Want more detail? Set
+`LOG_LEVEL=DEBUG` (`src/logging_setup.py:113`). The table above covers the knobs
+if you want to keep logs longer, larger, or in a different folder.
 
 </details>
 
