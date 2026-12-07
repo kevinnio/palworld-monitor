@@ -10,6 +10,7 @@ import yaml
 from src.settings import (
     DEFAULT_LOG_SETTINGS,
     DEFAULT_SECURITY_SETTINGS,
+    DEFAULT_SETTINGS,
     NESTED_KEY_MAPPING,
 )
 
@@ -191,7 +192,9 @@ def _default_config(exe_path, admin_pass, web_pass, use_lgsm=False):
             "autoStop": True,
         },
         "autoStop": {
-            "stopDelay": 600,
+            # The same default the app starts with: the first-run file states the
+            # delay, and it states it once, from `src/settings.py`.
+            "stopDelay": DEFAULT_SETTINGS["autoStopDelay"],
         },
         "security": dict(DEFAULT_SECURITY_SETTINGS),
         # The documented key names for each log default, taken from the loader's

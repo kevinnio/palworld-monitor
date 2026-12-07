@@ -647,6 +647,21 @@ class TestDocumentedDefaults:
 
         assert example["autoStop"]["stopDelay"] == DEFAULT_SETTINGS["autoStopDelay"]
 
+    def test_the_first_run_wizard_writes_the_documented_auto_stop_delay(self):
+        """The file a new install gets states the delay from one place.
+
+        README.md:93 documents 600 and `src/settings.yaml.example` ships 600, and
+        the first-run file is the one an install actually runs with. The wizard
+        reads the number from `DEFAULT_SETTINGS` instead of repeating it, so the
+        default and the file it writes cannot drift apart the way 120 and 600 did.
+        """
+        from src.setup_wizard import _default_config
+
+        config = _default_config("/path/to/PalServer.exe", "admin123", "webpass123")
+
+        assert config["autoStop"]["stopDelay"] == DEFAULT_SETTINGS["autoStopDelay"]
+        assert config["autoStop"]["stopDelay"] == 600
+
     def test_the_first_run_wizard_writes_only_keys_the_app_reads(
         self, tmp_path, caplog
     ):
