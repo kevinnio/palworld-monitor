@@ -2,6 +2,11 @@
 
 Workers perform blocking I/O and submit messages. Only the single lifecycle
 thread calls the supervisor; this module never mutates lifecycle state itself.
+
+The launch/stop worker is the one worker that takes deferred work: process
+launches and stops, the process scan a start is guarded by, and roster writes.
+Running all of them on that single worker serialises process changes and keeps
+player-file writes in commit order.
 """
 
 import logging
@@ -13,6 +18,10 @@ from src.lifecycle.messages import (
     LaunchResult,
     PollRequest,
     ProcessObservation,
+    ProcessScanRequest,
+    ProcessScanResult,
+    ProcessSnapshot,
+    RosterPersistRequest,
     RosterSample,
     StopRequest,
     StopResult,
@@ -25,7 +34,8 @@ from src.settings import settings
 _SHUTDOWN = object()
 _WORKER_JOIN_TIMEOUT = 5
 # One LGSM command plus its startup detection; a launch or stop must finish
-# before close() returns, or it would act on a server we just shut down.
+# before close() returns, or it would act on a server we just shut down. The
+# deferred roster writes share this worker, so the same join flushes them.
 _PROCESS_WORKER_JOIN_TIMEOUT = 150
 
 
@@ -37,10 +47,12 @@ class LifecycleRuntime:
         process_manager,
         *,
         telemetry_enabled=False,
+        player_manager=None,
     ):
         self.supervisor = supervisor
         self.client = client
         self.process_manager = process_manager
+        self.player_manager = player_manager
 
         self._observations: queue.Queue = queue.Queue()
         self._poll_requests: queue.Queue = queue.Queue()
@@ -132,9 +144,43 @@ class LifecycleRuntime:
             if thread.is_alive():
                 logging.warning(f"Thread {thread.name} did not stop in time")
 
+        self._flush_pending_roster_writes()
+
         close_process_manager = getattr(self.process_manager, "close", None)
         if close_process_manager is not None:
             close_process_manager()
+
+    def _flush_pending_roster_writes(self):
+        """Write the newest roster the process worker did not reach.
+
+        Runs after the workers are joined, so this thread is the only writer
+        and player-file writes stay in commit order: a committed roster is
+        never lost when the app stops. A worker still busy past its join
+        timeout can finish an older write afterwards, which is the same
+        trade-off a late launch or stop already makes.
+        """
+        writer = getattr(self.player_manager, "write_player_data", None)
+        if writer is None:
+            return
+        latest = None
+        deferred = []
+        while True:
+            try:
+                request = self._process_requests.get_nowait()
+            except queue.Empty:
+                break
+            if isinstance(request, RosterPersistRequest):
+                latest = request
+            elif request is not _SHUTDOWN:
+                deferred.append(request)
+        for request in deferred:
+            self._process_requests.put(request)
+        if latest is None:
+            return
+        try:
+            writer(latest.players)
+        except Exception:
+            logging.exception("Roster persistence failed")
 
     def submit_command(self, command) -> bool:
         if not self._started or self._closing.is_set():
@@ -179,7 +225,10 @@ class LifecycleRuntime:
             self._poll_requests.put(request)
         elif isinstance(request, TelemetryRequest):
             self._telemetry_requests.put(request)
-        elif isinstance(request, (LaunchRequest, StopRequest)):
+        elif isinstance(
+            request,
+            (LaunchRequest, StopRequest, ProcessScanRequest, RosterPersistRequest),
+        ):
             self._process_requests.put(request)
         else:
             logging.warning(f"Ignoring unknown lifecycle request: {request!r}")
@@ -214,7 +263,8 @@ class LifecycleRuntime:
 
     def _process_worker(self):
         # Serialize process changes, including a restart after an observed exit
-        # while the previous stop command is still returning.
+        # while the previous stop command is still returning. Roster writes
+        # ride the same queue, so the player file follows commit order.
         while not self._closing.is_set():
             request = self._process_requests.get()
             if request is _SHUTDOWN:
@@ -225,23 +275,54 @@ class LifecycleRuntime:
                 break
 
             if isinstance(request, LaunchRequest):
-                try:
-                    identity = self.process_manager.launch_process(
-                        settings.palworldServerExePath, settings.palworldExeArguments
-                    )
-                except Exception:
-                    logging.exception("Server launch failed")
-                    identity = None
-                self._observations.put(LaunchResult(request.generation, identity))
+                self._run_launch(request)
+            elif isinstance(request, StopRequest):
+                self._run_stop(request)
+            elif isinstance(request, ProcessScanRequest):
+                self._run_process_scan(request)
+            elif isinstance(request, RosterPersistRequest):
+                self._run_roster_write(request)
             else:
-                try:
-                    stopped = self.process_manager.terminate_process(request.identity)
-                except Exception:
-                    logging.exception("Server termination failed")
-                    stopped = False
-                self._observations.put(
-                    StopResult(request.generation, request.identity, stopped)
-                )
+                logging.warning(f"Ignoring unknown process request: {request!r}")
+
+    def _run_launch(self, request: LaunchRequest):
+        try:
+            identity = self.process_manager.launch_process(
+                settings.palworldServerExePath, settings.palworldExeArguments
+            )
+        except Exception:
+            logging.exception("Server launch failed")
+            identity = None
+        self._observations.put(LaunchResult(request.generation, identity))
+
+    def _run_stop(self, request: StopRequest):
+        try:
+            stopped = self.process_manager.terminate_process(request.identity)
+        except Exception:
+            logging.exception("Server termination failed")
+            stopped = False
+        self._observations.put(
+            StopResult(request.generation, request.identity, stopped)
+        )
+
+    def _run_process_scan(self, request: ProcessScanRequest):
+        try:
+            snapshot = self.process_manager.observe()
+        except Exception:
+            logging.exception("Process scan for a start failed")
+            # Reporting no process lets the start proceed; a launch failure
+            # returns to STOPPED, and detection keeps watching the process.
+            snapshot = ProcessSnapshot(tracked=None, tracked_running=False, found=None)
+        self._observations.put(ProcessScanResult(request.generation, snapshot))
+
+    def _run_roster_write(self, request: RosterPersistRequest):
+        writer = getattr(self.player_manager, "write_player_data", None)
+        if writer is None:
+            return
+        try:
+            writer(request.players)
+        except Exception:
+            logging.exception("Roster persistence failed")
 
     def _telemetry_worker(self):
         while not self._closing.is_set():

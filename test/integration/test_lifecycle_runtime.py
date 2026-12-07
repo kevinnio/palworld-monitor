@@ -1,5 +1,6 @@
 """Runtime tests: blocking I/O, stale responses and worker cleanup."""
 
+import json
 import threading
 import time
 
@@ -10,6 +11,7 @@ from src.events import EventBus
 from src.lifecycle.messages import (
     LifecycleState,
     ProcessIdentity,
+    RosterPersistRequest,
     StartCommand,
     StopCommand,
 )
@@ -71,7 +73,11 @@ def runtime_env(mock_settings, tmp_path, request):
     )
     supervisor.poll_interval = 0
     runtime = LifecycleRuntime(
-        supervisor, client, pm, telemetry_enabled=telemetry_enabled
+        supervisor,
+        client,
+        pm,
+        telemetry_enabled=telemetry_enabled,
+        player_manager=players,
     )
     yield runtime, supervisor, client, pm, bus
     runtime.close()
@@ -295,3 +301,110 @@ class TestLifecycleRuntime:
         assert "palworld-process" not in {
             thread.name for thread in threading.enumerate()
         }
+
+    def test_snapshot_and_commands_are_not_blocked_by_roster_io(
+        self, runtime_env, monkeypatch
+    ):
+        """A stuck player-file write cannot stall a read or a command."""
+        runtime, supervisor, client, pm, _bus = runtime_env
+        players = supervisor.player_manager
+        entered = threading.Event()
+        release = threading.Event()
+
+        def blocked_write(_payload):
+            entered.set()
+            release.wait(5)
+
+        monkeypatch.setattr(players, "write_player_data", blocked_write)
+        identity = ProcessIdentity(1001, 10.0)
+        pm.found = identity
+        pm.alive.add(identity.pid)
+        runtime.start()
+        try:
+            wait_until(lambda: supervisor.state == LifecycleState.RUNNING)
+            assert entered.wait(2)
+
+            # The roster is authoritative in memory even while the write is stuck.
+            client.players = [["Astra", "uid1", "111", "10"]]
+            wait_until(lambda: supervisor.get_snapshot()["playerCount"] == 1)
+
+            started = time.perf_counter()
+            snapshot = supervisor.get_snapshot()
+            elapsed = time.perf_counter() - started
+            assert snapshot["state"] == LifecycleState.RUNNING
+            assert snapshot["playerCount"] == 1
+            assert [p["steam_id"] for p in snapshot["players"]] == ["111"]
+            assert elapsed < 1.0, f"snapshot waited {elapsed:.2f}s for a file write"
+
+            started = time.perf_counter()
+            accepted = runtime.submit_command(StopCommand())
+            elapsed = time.perf_counter() - started
+            assert accepted is True
+            assert supervisor.state == LifecycleState.STOPPING
+            assert elapsed < 1.0, f"command waited {elapsed:.2f}s for a file write"
+        finally:
+            release.set()
+
+    def test_close_flushes_a_pending_roster_write(self, runtime_env, monkeypatch):
+        """A committed roster reaches the file even when the worker is stuck."""
+        runtime, supervisor, client, pm, _bus = runtime_env
+        players = supervisor.player_manager
+        real_write = players.write_player_data
+        entered = threading.Event()
+        release = threading.Event()
+        blocked_once = []
+
+        def gated_write(payload):
+            entered.set()
+            if not blocked_once:
+                blocked_once.append(True)
+                release.wait(5)
+            real_write(payload)
+
+        monkeypatch.setattr(players, "write_player_data", gated_write)
+        identity = ProcessIdentity(1001, 10.0)
+        pm.found = identity
+        pm.alive.add(identity.pid)
+        runtime.start()
+        # A stuck write must not make close() wait the full process-join budget.
+        runtime.process_worker_join_timeout = 2.0
+        try:
+            wait_until(lambda: supervisor.state == LifecycleState.RUNNING)
+            assert entered.wait(2)
+
+            client.players = [["Astra", "uid1", "111", "10"]]
+            wait_until(lambda: supervisor.get_snapshot()["playerCount"] == 1)
+            assert self._pending_roster_writes(runtime)
+
+            closer = threading.Thread(target=runtime.close, daemon=True)
+            closer.start()
+            closer.join(10)
+            assert not closer.is_alive(), "close() did not return"
+
+            # Read the file while the worker is still stuck in the first write:
+            # the flush ran from close(), so the newest committed roster is on
+            # disk. Releasing below lets that worker finish its older write.
+            with open(players.data_file, encoding="utf-8") as handle:
+                saved = json.load(handle)
+            assert saved["players"]["111"]["name"] == "Astra"
+            assert saved["players"]["111"]["currently_online"] is True
+            assert not self._pending_roster_writes(runtime)
+        finally:
+            release.set()
+            wait_until(
+                lambda: (
+                    (
+                        {thread.name for thread in threading.enumerate()}
+                        & CONTROLLER_THREAD_NAMES
+                    )
+                    == set()
+                )
+            )
+
+    @staticmethod
+    def _pending_roster_writes(runtime):
+        return [
+            item
+            for item in list(runtime._process_requests.queue)
+            if isinstance(item, RosterPersistRequest)
+        ]

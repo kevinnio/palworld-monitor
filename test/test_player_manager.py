@@ -126,8 +126,15 @@ class TestPlayerManager:
         assert player_manager.get_total_player_count() == 2
 
     def test_save_and_load_player_data(self, player_manager):
-        """Test saving and loading player data."""
-        player_manager.update_players_from_server([["Player1", "uid1", "111", "10"]])
+        """Test saving and loading player data.
+
+        A roster commit returns the state to persist; the caller asks for the
+        write, which is what the lifecycle runtime's worker does.
+        """
+        payload = player_manager.update_players_from_server(
+            [["Player1", "uid1", "111", "10"]]
+        )
+        player_manager.write_player_data(payload)
 
         # Create new manager instance to test loading
         new_manager = PlayerManager(EventBus(), data_file=player_manager.data_file)
@@ -168,13 +175,33 @@ class TestPlayerManager:
             Event.PLAYER_JOINED, lambda data: bus_events.append(data)
         )
 
-        player_manager.update_players_from_server([["Player1", "uid1", "111", "10"]])
+        payload = player_manager.update_players_from_server(
+            [["Player1", "uid1", "111", "10"]]
+        )
 
+        assert payload == {}
         assert player_manager.players == {}
         assert player_manager.get_total_player_count() == 0
         assert bus_events == []
+        player_manager.write_player_data(payload)
         with open(player_manager.data_file, encoding="utf-8") as f:
             assert json.load(f)["players"] == {}
+
+    def test_a_roster_commit_is_not_written_to_disk_by_the_manager(
+        self, player_manager
+    ):
+        """A commit only returns the state to persist: the caller defers the write."""
+        payload = player_manager.update_players_from_server(
+            [["Player1", "uid1", "111", "10"]]
+        )
+
+        assert payload["111"]["name"] == "Player1"
+        assert not os.path.exists(player_manager.data_file)
+
+        # The payload is a copy: later in-memory changes cannot rewrite it.
+        player_manager.update_players_from_server([])
+        assert payload["111"]["currently_online"] is True
+        assert player_manager.players["111"]["currently_online"] is False
 
     def test_load_nonexistent_file(self, tmp_path):
         """Test loading when data file doesn't exist."""
