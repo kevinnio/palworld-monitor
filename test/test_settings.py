@@ -2,16 +2,83 @@
 Tests for the Settings module.
 """
 
+import copy
+import logging
+import os
+import shutil
+import sys
+import tempfile
+from contextlib import contextmanager
+
 import pytest
 import yaml
-import tempfile
-import os
-import sys
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from src.settings import DEFAULT_LOG_SETTINGS, Settings, parse_size
-from contextlib import contextmanager
+from src.settings import (
+    DEFAULT_LOG_SETTINGS,
+    DEFAULT_SETTINGS,
+    IGNORED_KEY_MESSAGE_PREFIX,
+    NESTED_KEY_MAPPING,
+    Settings,
+    parse_size,
+)
+
+EXAMPLE_SETTINGS_PATH = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "src", "settings.yaml.example")
+)
+
+# The keys `validate_settings` demands, so a test file reaches the point where it
+# reads and reports keys instead of stopping at a missing required one.
+REQUIRED_SETTINGS = {
+    "palserver": {"exePath": "/path/to/PalServer.exe", "adminPassword": "admin123"},
+    "web": {"password": "webpass123"},
+}
+
+
+@contextmanager
+def temp_server_exe():
+    """A real file to point `palserver.exePath` at."""
+    with tempfile.NamedTemporaryFile(delete=False) as server_exe:
+        path = server_exe.name
+    try:
+        yield path
+    finally:
+        os.unlink(path)
+
+
+def write_settings_yaml(folder, data):
+    """Write *data* as settings.yaml in *folder* and return its path."""
+    path = os.path.join(str(folder), "settings.yaml")
+    with open(path, "w", encoding="utf-8") as handle:
+        yaml.safe_dump(data, handle, sort_keys=False)
+    return path
+
+
+def settings_with(section, key, value):
+    """The required settings, plus one more key under *section*."""
+    data = copy.deepcopy(REQUIRED_SETTINGS)
+    data[section] = {**(data.get(section) or {}), key: value}
+    return data
+
+
+def read_and_report(data, tmp_path, caplog):
+    """Read *data* as a settings file, and return the warnings it produced."""
+    path = write_settings_yaml(tmp_path, data)
+    settings = Settings()
+    with caplog.at_level(logging.WARNING):
+        settings.readSettings(path)
+    return settings, [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith(IGNORED_KEY_MESSAGE_PREFIX)
+    ]
+
+
+def lines_naming(lines, key_path):
+    """The reported lines that name *key_path* exactly."""
+    quoted = f"'{key_path}'"
+    return [line for line in lines if quoted in line]
 
 
 class TestSettings:
@@ -558,3 +625,195 @@ class TestParseSize:
 
     def test_the_shipped_default_is_five_megabytes(self):
         assert parse_size(DEFAULT_LOG_SETTINGS["logMaxSize"]) == 5 * 1024 * 1024
+
+
+class TestDocumentedDefaults:
+    """What the app starts with is what the documentation promises."""
+
+    def test_documented_auto_stop_delay_is_the_code_default(self):
+        """The code default is 600, matching the documentation.
+
+        README.md:93 documents `autoStop.stopDelay` as "Seconds of an empty
+        server before auto-stop (default `600`)", and src/settings.yaml.example:57
+        ships `stopDelay: 600`. The default here is the same number, so an
+        install that never writes the key gets the delay both documents promise.
+        """
+        assert DEFAULT_SETTINGS["autoStopDelay"] == 600
+        assert Settings().autoStopDelay == 600
+
+    def test_the_shipped_example_writes_the_documented_auto_stop_delay(self):
+        with open(EXAMPLE_SETTINGS_PATH, encoding="utf-8") as handle:
+            example = yaml.safe_load(handle)
+
+        assert example["autoStop"]["stopDelay"] == DEFAULT_SETTINGS["autoStopDelay"]
+
+    def test_the_first_run_wizard_writes_only_keys_the_app_reads(
+        self, tmp_path, caplog
+    ):
+        """A settings file the app writes for the user is one it reads back whole."""
+        from src.setup_wizard import _default_config
+
+        config = _default_config("/path/to/PalServer.exe", "admin123", "webpass123")
+
+        settings, lines = read_and_report(config, tmp_path, caplog)
+
+        assert lines == []
+        assert settings.logBackupCount == DEFAULT_LOG_SETTINGS["logBackupCount"]
+        assert settings.logMaxSize == DEFAULT_LOG_SETTINGS["logMaxSize"]
+
+
+class TestIgnoredSettingKeys:
+    """A key the app does not read says so, by the name the user wrote."""
+
+    def test_the_shipped_example_is_read_whole(self, tmp_path, caplog):
+        copied = os.path.join(str(tmp_path), "settings.yaml")
+        shutil.copyfile(EXAMPLE_SETTINGS_PATH, copied)
+        with open(copied, encoding="utf-8") as handle:
+            example = yaml.safe_load(handle)
+
+        settings, lines = read_and_report(example, tmp_path, caplog)
+
+        assert lines == []
+        assert settings.palworldServerPort == example["palserver"]["port"]
+        assert settings.autoStopDelay == example["autoStop"]["stopDelay"]
+
+    def test_a_valid_settings_file_reports_nothing(self, tmp_path, caplog):
+        data = copy.deepcopy(REQUIRED_SETTINGS)
+        data["features"] = {"autoStart": True, "autoStop": True, "playerTracking": True}
+        data["logging"] = {"maxSize": "5 MB", "backupCount": 10}
+
+        _settings, lines = read_and_report(data, tmp_path, caplog)
+
+        assert lines == []
+
+    def test_a_known_setting_written_at_the_top_level_is_not_reported(
+        self, tmp_path, caplog
+    ):
+        """`pollingRate: 3` beside the sections is a form the loader accepts."""
+        data = copy.deepcopy(REQUIRED_SETTINGS)
+        data["pollingRate"] = 3
+
+        settings, lines = read_and_report(data, tmp_path, caplog)
+
+        assert lines == []
+        assert settings.pollingRate == 3
+
+    def test_a_key_the_app_does_not_read_is_named_by_its_path(self, tmp_path, caplog):
+        _settings, lines = read_and_report(
+            settings_with("palserver", "autoRestart", True), tmp_path, caplog
+        )
+
+        assert lines_naming(lines, "palserver.autoRestart")
+
+    def test_a_top_level_key_the_app_does_not_read_is_named(self, tmp_path, caplog):
+        data = copy.deepcopy(REQUIRED_SETTINGS)
+        data["serverName"] = "palworld-01"
+
+        _settings, lines = read_and_report(data, tmp_path, caplog)
+
+        assert lines_naming(lines, "serverName")
+
+    def test_a_section_written_as_a_value_is_named(self, tmp_path, caplog):
+        data = copy.deepcopy(REQUIRED_SETTINGS)
+        data["logging"] = True
+
+        _settings, lines = read_and_report(data, tmp_path, caplog)
+
+        assert lines_naming(lines, "logging")
+
+    def test_a_key_under_the_wrong_section_names_the_key_that_works(
+        self, tmp_path, caplog
+    ):
+        """`server:` for `palserver:`: the report names each key where it belongs."""
+        data = copy.deepcopy(REQUIRED_SETTINGS)
+        del data["palserver"]
+        data["server"] = {
+            "exePath": "/path/to/PalServer.exe",
+            "adminPassword": "admin123",
+        }
+
+        settings, lines = read_and_report(data, tmp_path, caplog)
+
+        assert lines_naming(lines, "server.exePath")[0].count("palserver.exePath") == 1
+        assert lines_naming(lines, "server.adminPassword")
+        assert settings.palworldServerExePath is None
+
+    def test_a_legacy_key_name_under_a_new_section_names_the_documented_key(
+        self, tmp_path, caplog
+    ):
+        """`stopDelay` is the auto-stop delay, wherever the user put it."""
+        _settings, lines = read_and_report(
+            settings_with("palserver", "stopDelay", 90), tmp_path, caplog
+        )
+
+        assert (
+            lines_naming(lines, "palserver.stopDelay")[0].count("autoStop.stopDelay")
+            == 1
+        )
+
+    def test_a_key_with_only_its_case_varied_names_the_documented_key(
+        self, tmp_path, caplog
+    ):
+        _settings, lines = read_and_report(
+            settings_with("palserver", "ExePath", "/x/PalServer.exe"), tmp_path, caplog
+        )
+
+        assert (
+            lines_naming(lines, "palserver.ExePath")[0].count("palserver.exePath") == 1
+        )
+
+    def test_a_report_names_the_key_and_never_the_value_written(self, tmp_path, caplog):
+        secret = "s3cret-admin-password"
+
+        _settings, lines = read_and_report(
+            settings_with("palserver", "adminPasswod", secret), tmp_path, caplog
+        )
+
+        assert lines_naming(lines, "palserver.adminPasswod")
+        assert all(secret not in line for line in lines)
+
+    def test_a_reported_key_never_stops_the_settings_from_working(
+        self, tmp_path, caplog
+    ):
+        with temp_server_exe() as server_exe:
+            data = copy.deepcopy(REQUIRED_SETTINGS)
+            data["palserver"]["exePath"] = server_exe
+            data["palserver"]["autoRestart"] = True
+            path = write_settings_yaml(tmp_path, data)
+
+            settings = Settings()
+            with caplog.at_level(logging.WARNING):
+                settings.readSettings(path)
+
+            # The key the app cannot read is named, and everything real is used.
+            assert lines_naming(
+                [
+                    record.getMessage()
+                    for record in caplog.records
+                    if record.getMessage().startswith(IGNORED_KEY_MESSAGE_PREFIX)
+                ],
+                "palserver.autoRestart",
+            )
+            settings.validate_settings()
+            assert settings.palworldServerExePath == server_exe
+            assert settings.autoStopDelay == DEFAULT_SETTINGS["autoStopDelay"]
+
+    def test_every_documented_key_of_the_example_is_one_the_loader_accepts(self):
+        """The example and the loader describe the same set of keys."""
+        with open(EXAMPLE_SETTINGS_PATH, encoding="utf-8") as handle:
+            example = yaml.safe_load(handle)
+
+        accepted = {
+            f"{section}.{key}"
+            for section, keys in NESTED_KEY_MAPPING.items()
+            for key in keys
+        }
+
+        written = {
+            f"{section}.{key}"
+            for section, values in example.items()
+            if isinstance(values, dict)
+            for key in values
+        }
+
+        assert written <= accepted
