@@ -115,7 +115,7 @@ keeps reading it and prints where to move it.
 | `features.autoStart` | `--no-auto-start` | Disable auto-start when a player connects |
 | `features.autoStop` | `--no-auto-stop` | Disable auto-stop when the server is empty |
 | `features.playerTracking` | — | Track online/offline players. Important: for banning to work properly, `Pal/Saved/SaveGames/banlist.txt` must be writable by the account running the monitor |
-| `autoStop.stopDelay` | — | Seconds of an empty server before auto-stop (built-in default `120`; first-run setup writes `600`) |
+| `autoStop.stopDelay` | — | Seconds of an empty server before auto-stop (built-in default `600`; first-run setup writes the same `600`) |
 | `security.sessionSecretKey` | — | Key that signs the web session cookie. Leave `null`: the app generates one and saves it to `session_secret.key` next to `settings.yaml` |
 | `security.sessionTimeout` | — | Seconds a logged-in web session stays valid (default `3600`) |
 | `security.maxLoginAttempts` | — | Failed logins from one IP before the web UI locks it out (default `5`) |
@@ -135,8 +135,9 @@ flag; the table above covers them all. Of the `logging.*` settings only
 `logging.dir` has a flag (`--log-dir`), the rest are file-only.
 
 First-run setup writes the `security.*` and `logging.*` blocks with the defaults
-above; `palserver.host` and `autoStop.stopDelay` are the two keys where what it
-writes differs from the built-in default, as their rows say.
+above, and `autoStop.stopDelay` with the same value as its built-in default.
+`palserver.host` is the one key it writes differently from the built-in default,
+as its row says.
 
 ### Logs
 
