@@ -91,6 +91,33 @@ class TelemetrySample:
 
 
 @dataclass(frozen=True)
+class RosterPersistRequest:
+    """Persist ``players``: the roster as it was committed.
+
+    The in-memory roster is authoritative at commit time; the write is a
+    deferred side effect, so a slow disk never holds up the state lock.
+    """
+
+    generation: int
+    players: dict
+
+
+@dataclass(frozen=True)
+class ProcessScanRequest:
+    """One process-identity scan: the discovery a start command needs."""
+
+    generation: int
+
+
+@dataclass(frozen=True)
+class ProcessScanResult:
+    """The scan a start command is waiting on, tagged with its generation."""
+
+    generation: int
+    snapshot: ProcessSnapshot
+
+
+@dataclass(frozen=True)
 class StopRequest:
     generation: int
     identity: ProcessIdentity

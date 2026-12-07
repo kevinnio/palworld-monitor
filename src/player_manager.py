@@ -1,5 +1,6 @@
 from typing import List, Dict, Any, Optional
 from src.settings import settings
+import copy
 import json
 import os
 import time
@@ -61,18 +62,32 @@ class PlayerManager:
         return new_players
 
     def _save_player_data(self):
-        """Save player data to JSON file with versioning."""
+        """Persist the current roster. Startup paths only."""
+        with self._lock:
+            players = self._roster_snapshot_locked()
+        self.write_player_data(players)
+
+    def write_player_data(self, players: Dict[str, Any]):
+        """Write a roster snapshot to JSON. Holds no lock while writing.
+
+        Callers pass a copy taken at commit time, so the file write blocks
+        only the worker that asked for it - never a snapshot read.
+        """
         try:
             os.makedirs(os.path.dirname(self.data_file), exist_ok=True)
             with open(self.data_file, "w", encoding="utf-8") as f:
                 json.dump(
-                    {"version": self.version, "players": self.players},
+                    {"version": self.version, "players": players},
                     f,
                     indent=2,
                     ensure_ascii=False,
                 )
         except Exception as e:
             logger.error(f"Error saving player data: {e}")
+
+    def _roster_snapshot_locked(self) -> Dict[str, Any]:
+        """Copy of the tracked roster. Call with ``self._lock`` held."""
+        return copy.deepcopy(self.players)
 
     def _extract_player_info(self, player_info: List[str]) -> Optional[Dict[str, str]]:
         """Extract player information from server data."""
@@ -90,13 +105,18 @@ class PlayerManager:
             self.bus.publish(Event.PLAYER_LEFT, {"steam_id": steam_id})
         player_data["currently_online"] = False
 
-    def update_players_from_server(self, current_players: List[List[str]]):
-        """Apply a successful roster and track online/offline status."""
+    def update_players_from_server(
+        self, current_players: List[List[str]]
+    ) -> Dict[str, Any]:
+        """Apply a successful roster and track online/offline status.
+
+        Returns the committed roster to persist. No file I/O: the caller
+        defers the write to its worker.
+        """
         if not settings.enablePlayerTracking:
             with self._lock:
                 self.players = {}
-                self._save_player_data()
-            return
+            return {}
 
         current_time = time.time()
         current_player_steam_ids = set()
@@ -125,24 +145,24 @@ class PlayerManager:
                 if steam_id not in current_player_steam_ids:
                     self._mark_offline(steam_id, player_data)
 
-            self._save_player_data()
+            return self._roster_snapshot_locked()
 
-    def mark_all_offline(self):
+    def mark_all_offline(self) -> Dict[str, Any]:
         """Release tracked players when the server goes down.
 
         Keeps the records (last-known players, last-seen time) so the
-        dashboard can still show who was online.
+        dashboard can still show who was online. Returns the committed roster
+        to persist; no file I/O.
         """
         if not settings.enablePlayerTracking:
             with self._lock:
                 self.players = {}
-                self._save_player_data()
-            return
+            return {}
 
         with self._lock:
             for steam_id, player_data in self.players.items():
                 self._mark_offline(steam_id, player_data)
-            self._save_player_data()
+            return self._roster_snapshot_locked()
 
     def get_all_players(self) -> List[Dict[str, Any]]:
         """Get all players (online and offline) with their status."""

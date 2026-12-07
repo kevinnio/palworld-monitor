@@ -34,6 +34,7 @@ Run these every QA pass. Expected results are requirements, not observations.
 | E13 | Lean worker set | Inspect runtime threads with and without the dashboard enabled | Four core lifecycle threads: lifecycle, detection, roster poll, process; one telemetry worker only with the dashboard enabled; no separate launch/stop workers or LGSM watchdog |
 | E15 | Blocked REST does not block control or detection | Inject a blocked REST poll; stop or crash the dummy before it returns | STOPPING/STOPPED commits remain responsive; late roster cannot revive players or regress state |
 | E21 | Startup adoption with stale state | Leave a dummy running, plus a PID file naming a dead PID and persisted online players; start the monitor | Adopts the live dummy as RUNNING without launching a second process; stale PID and ghost roster are cleared |
+| E34 | Slow player file does not block the app | Run the app with the player-file write held (inject a blocked write); while it is held open the dashboard, request `/status`, and start or stop the server | Dashboard and `/status` keep showing the in-memory roster; start/stop are accepted and reach their states; the app stops cleanly and the newest committed roster is on disk in `data/players.json` |
 
 ## Edge cases: auto-start, auto-stop, and REST
 
@@ -109,6 +110,7 @@ not replace the visible results and manual actions in the scenarios above.
 | E12, E13 | Unit stop/state contracts; integration four-worker lifecycle, failed stops, and delayed LGSM stand-in shutdown |
 | E16 | Integration fixtures clean up owned processes; E2E fixtures perform cleanup |
 | E21 | Unit and integration startup reconciliation, adoption, stale PID, and persisted roster coverage |
+| E34 | Unit start-path process scan and deferred roster-persist requests; integration blocked roster I/O keeps snapshot reads, commands, and `close()` responsive |
 | E22–E25 | Unit feature-flag wiring, headless keep-alive/Ctrl-C, auto-stop-disabled idle, and tracking-disabled roster drop |
 | E26–E28, E32–E33 | Integration template assertions for themes, dialogs, copy controls, and game address; interactive layout, focus, stream, filtering, and feedback remain manual |
 | E29 | Unit telemetry generation/reset and API parsing; integration telemetry worker and server-detail rendering |

@@ -2,6 +2,12 @@
 
 Message handling is synchronous. The runtime calls ``handle``/``on_tick`` only
 from its single lifecycle thread; this module owns no threads or queues.
+
+``_state_lock`` guards lifecycle state only. Nothing under it touches a file, a
+process scan, or the REST API: blocking work leaves as a request
+(``LaunchRequest``, ``StopRequest``, ``ProcessScanRequest``,
+``RosterPersistRequest``) that the runtime runs on its worker, so a slow disk
+or a slow process scan never delays a snapshot read or a command.
 """
 
 import logging
@@ -19,7 +25,10 @@ from src.lifecycle.messages import (
     PollRequest,
     ProcessIdentity,
     ProcessObservation,
+    ProcessScanRequest,
+    ProcessScanResult,
     ProcessSnapshot,
+    RosterPersistRequest,
     RosterSample,
     StartCommand,
     StopCommand,
@@ -130,6 +139,8 @@ class Supervisor:
             return self._handle_stop_result(item)
         if isinstance(item, ProcessObservation):
             return self._handle_process_observation(item)
+        if isinstance(item, ProcessScanResult):
+            return self._handle_process_scan_result(item)
         if isinstance(item, RosterSample):
             return self._handle_roster_sample(item)
         if isinstance(item, TelemetrySample):
@@ -199,13 +210,16 @@ class Supervisor:
     # ------------------------------------------------------------------
 
     def _handle_start_command(self, command: StartCommand) -> list:
+        """Accept a start from ``STOPPED`` and ask for the scan that guards it.
+
+        Discovery is process I/O, so it is deferred to the runtime's process
+        worker: this keeps the state lock free of a process scan. The launch
+        follows the scan's answer in ``_handle_process_scan_result``.
+        """
         generation = None
         with self._state_lock:
             if self._state != LifecycleState.STOPPED:
                 logging.warning("Palworld Server is already running or starting.")
-                command.result = False
-            elif self._has_live_tracked_process():
-                logging.warning("A Palworld server process is already tracked.")
                 command.result = False
             elif self._clock() - self.last_server_started_time < (
                 self.server_starting_cooldown
@@ -235,7 +249,7 @@ class Supervisor:
         if generation is None:
             return []
         self._publish_lifecycle(LifecycleState.STARTING, generation)
-        return [LaunchRequest(generation)]
+        return [ProcessScanRequest(generation)]
 
     def _handle_stop_command(self, command: StopCommand) -> list:
         with self._state_lock:
@@ -293,9 +307,8 @@ class Supervisor:
             ):
                 return []
         if result.identity is None:
-            self._commit_down()
-        else:
-            self._commit_started(result.identity)
+            return self._commit_down()
+        self._commit_started(result.identity)
         return []
 
     def _handle_stop_result(self, result: StopResult) -> list:
@@ -307,8 +320,8 @@ class Supervisor:
                 return []
             outcome = result.stopped
         if outcome is True:
-            self._commit_down()
-        elif outcome is False:
+            return self._commit_down()
+        if outcome is False:
             self._recover_from_failed_stop()
         # None means an LGSM shutdown is pending. Detection confirms the exit.
         return []
@@ -332,6 +345,25 @@ class Supervisor:
             if observation.generation != self._generation:
                 return []
         return self._handle_process_snapshot(observation.snapshot)
+
+    def _handle_process_scan_result(self, result: ProcessScanResult) -> list:
+        """Answer the scan guarding a start: launch, or fall back to ``STOPPED``.
+
+        Any live process in the scan — the tracked one, or one it reports as
+        PalServer — belongs to a server this generation does not own, so the
+        start is refused the way a failed launch is and detection adopts the
+        process it reports. A tracked PID is never live here: starting a
+        generation always cleared the previous one.
+        """
+        with self._state_lock:
+            if result.generation != self._generation:
+                return []  # a start that has already been resolved
+            if self._state != LifecycleState.STARTING:
+                return []
+        if result.snapshot.tracked_running or result.snapshot.found is not None:
+            logging.warning("A Palworld server is already running.")
+            return self._commit_down()
+        return [LaunchRequest(result.generation)]
 
     def _handle_process_snapshot(self, snapshot: ProcessSnapshot) -> list:
         with self._state_lock:
@@ -367,7 +399,7 @@ class Supervisor:
         if replacement is not None:
             self._adopt(replacement)
         elif reconcile:
-            self._reconcile_stopped()
+            return self._reconcile_stopped()
         return []
 
     def _handle_active_snapshot(self, snapshot: ProcessSnapshot) -> list:
@@ -382,10 +414,10 @@ class Supervisor:
                 return []
             if snapshot.found is not None and not snapshot.found.matches(current):
                 replacement = snapshot.found
-        self._commit_down()
+        requests = self._commit_down()
         if replacement is not None:
             self._adopt(replacement)
-        return []
+        return requests
 
     def _adopt(self, identity: ProcessIdentity):
         self.process_manager.set_known_identity(identity)
@@ -393,6 +425,7 @@ class Supervisor:
 
     def _handle_roster_sample(self, sample: RosterSample) -> list:
         stop_now = False
+        persist = None
         with self._state_lock:
             if sample.generation != self._generation:
                 return []  # late response from a previous generation
@@ -411,7 +444,11 @@ class Supervisor:
             else:
                 players = list(sample.players)
                 self._player_data = "ok"
-                self.player_manager.update_players_from_server(players)
+                # The roster is authoritative in memory here. Writing it to
+                # disk is a request, so a slow disk never holds this lock.
+                persist = self._roster_persist_request_locked(
+                    self.player_manager.update_players_from_server(players)
+                )
                 self._auto_stop, decision = auto_stop.on_roster(
                     self._auto_stop,
                     config=self._auto_stop_config(),
@@ -426,9 +463,10 @@ class Supervisor:
                 elif decision == auto_stop.AutoStopDecision.REVALIDATE:
                     self._poll_due_at = self._clock()
         self._publish_status(LifecycleState.RUNNING, generation)
+        requests = [persist] if persist is not None else []
         if stop_now:
-            return self._begin_stop()
-        return []
+            requests.extend(self._begin_stop())
+        return requests
 
     def _handle_telemetry_sample(self, sample: TelemetrySample) -> list:
         request = sample.request
@@ -467,6 +505,14 @@ class Supervisor:
         self._revision += 1
         return self._revision
 
+    def _roster_persist_request_locked(self, players: dict) -> RosterPersistRequest:
+        """Request a deferred write of the roster as just committed.
+
+        Only the copy the manager returns travels out; the file write runs on
+        the runtime's process worker, in the order these requests are made.
+        """
+        return RosterPersistRequest(self._generation, players)
+
     def _publish_lifecycle(self, state: str, generation: int):
         with self._state_lock:
             revision = self._bump_revision_locked()
@@ -488,7 +534,7 @@ class Supervisor:
             }
         self.bus.publish(Event.SERVER_STATUS, payload)
 
-    def _reconcile_stopped(self):
+    def _reconcile_stopped(self) -> list:
         """Make the persisted roster consistent with a stopped server.
 
         Runs once at startup and re-arms auto-start: a server that exits between
@@ -497,8 +543,10 @@ class Supervisor:
         """
         with self._state_lock:
             if self._state != LifecycleState.STOPPED or self._stopped_reconciled:
-                return
-            self.player_manager.mark_all_offline()
+                return []
+            persist = self._roster_persist_request_locked(
+                self.player_manager.mark_all_offline()
+            )
             self._stopped_reconciled = True
             generation = self._generation
             revision = self._bump_revision_locked()
@@ -511,6 +559,7 @@ class Supervisor:
                 "state": LifecycleState.STOPPED,
             },
         )
+        return [persist]
 
     def _commit_started(self, identity: ProcessIdentity):
         with self._state_lock:
@@ -542,7 +591,7 @@ class Supervisor:
             },
         )
 
-    def _commit_down(self):
+    def _commit_down(self) -> list:
         with self._state_lock:
             stopped = self._identity
             self._state = LifecycleState.STOPPED
@@ -554,7 +603,9 @@ class Supervisor:
             self.last_server_stopped_time = self._clock()
             self._poll_due_at = None
             self._poll_inflight = False
-            self.player_manager.mark_all_offline()
+            persist = self._roster_persist_request_locked(
+                self.player_manager.mark_all_offline()
+            )
             self._server_version = None
             self._server_name = None
             self._uptime_seconds = None
@@ -572,22 +623,11 @@ class Supervisor:
                 "state": LifecycleState.STOPPED,
             },
         )
+        return [persist]
 
     # ------------------------------------------------------------------
     # Discovery and auto-stop helpers
     # ------------------------------------------------------------------
-
-    def _has_live_tracked_process(self) -> bool:
-        tracked = self.process_manager.tracked_identity
-        if tracked is not None and self.process_manager.identity_is_running(tracked):
-            return True
-        # No live tracked identity is not proof that no server exists: the
-        # first detection scan may not have adopted it yet.
-        if self.process_manager.find_process_identity("PalServer") is not None:
-            return True
-        if tracked is not None:
-            self.process_manager.clear_identity(tracked)
-        return False
 
     def _auto_stop_config(self) -> auto_stop.AutoStopConfig:
         return auto_stop.AutoStopConfig(

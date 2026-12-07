@@ -27,7 +27,7 @@ AREAS = (
             "src/process_manager.py",
             "src/auto_start.py",
         ),
-        "H2–H4, H8–H10, E1–E7, E11–E15, E21–E23, E29",
+        "H2–H4, H8–H10, E1–E7, E11–E15, E21–E23, E29, E34",
     ),
     (
         "web-ui",
@@ -37,7 +37,7 @@ AREAS = (
     (
         "players-bans",
         ("src/player_manager.py", "src/banlist_manager.py", "src/api_clients.py"),
-        "H5–H7, E5, E10, E17–E20, E24, E29",
+        "H5–H7, E5, E10, E17–E20, E24, E29, E34",
     ),
     (
         "settings-setup",

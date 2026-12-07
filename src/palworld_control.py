@@ -40,6 +40,7 @@ class PalWorldController:
             client=client,
             process_manager=process_manager,
             telemetry_enabled=telemetry_enabled,
+            player_manager=player_manager,
         )
 
     def start(self):

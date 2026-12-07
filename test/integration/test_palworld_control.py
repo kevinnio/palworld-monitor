@@ -376,7 +376,7 @@ class TestPalWorldController:
         assert harness.controller.state == LifecycleState.STOPPED
         assert len(harness.events_of(Event.SERVER_STARTED)) == started_before
 
-    def test_unadopted_found_process_blocks_a_start_until_detection_adopts(
+    def test_unadopted_found_process_is_not_launched_until_detection_adopts(
         self, harness
     ):
         identity = ProcessIdentity(2002, 20.0)
@@ -394,7 +394,10 @@ class TestPalWorldController:
         assert harness.controller.state == LifecycleState.STOPPED
         assert harness.pm.tracked_identity is None
 
-        assert harness.controller.start_server() is False
+        # The accepted start is refused by the scan it asked for: a process the
+        # scan found is not ours to launch, so the state falls back to STOPPED.
+        assert harness.controller.start_server() is True
+        wait_until(lambda: harness.controller.state == LifecycleState.STOPPED)
         assert harness.pm.launch_calls == []
 
         gate.set()

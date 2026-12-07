@@ -13,7 +13,10 @@ from src.lifecycle.messages import (
     PollRequest,
     ProcessIdentity,
     ProcessObservation,
+    ProcessScanRequest,
+    ProcessScanResult,
     ProcessSnapshot,
+    RosterPersistRequest,
     RosterSample,
     StartCommand,
     StopCommand,
@@ -263,27 +266,73 @@ class TestSupervisor:
         assert env.supervisor.state == LifecycleState.RUNNING
         assert env.pm.terminate_calls == []
 
-    def test_start_command_returns_launch_request(self, env):
+    def test_start_requests_the_guard_scan_then_a_launch(self, env):
         command = StartCommand()
         requests = env.supervisor.handle(command)
 
         assert command.result is True
         assert len(requests) == 1
-        assert isinstance(requests[0], LaunchRequest)
+        assert isinstance(requests[0], ProcessScanRequest)
         assert env.supervisor.state == LifecycleState.STARTING
         assert events_of(env, Event.LIFECYCLE_CHANGED)[0]["state"] == (
             LifecycleState.STARTING
         )
 
+        scan = requests[0]
+        launch = env.supervisor.handle(
+            ProcessScanResult(
+                scan.generation,
+                ProcessSnapshot(tracked=None, tracked_running=False, found=None),
+            )
+        )[0]
+        assert isinstance(launch, LaunchRequest)
+
         identity = ProcessIdentity(2001, 20.0)
         env.pm.set_known_identity(identity)
-        env.supervisor.handle(LaunchResult(requests[0].generation, identity))
+        env.supervisor.handle(LaunchResult(launch.generation, identity))
 
         assert env.supervisor.state == LifecycleState.RUNNING
         assert events_of(env, Event.SERVER_STARTED)[0]["pid"] == identity.pid
         ticks = env.supervisor.on_tick()
         assert len(ticks) == 1
         assert isinstance(ticks[0], PollRequest)
+
+    def test_start_scan_refuses_a_live_tracked_process(self, env):
+        tracked = ProcessIdentity(1001, 10.0)
+        env.pm.identity = tracked
+        env.pm.alive.add(tracked.pid)
+
+        scan = env.supervisor.handle(StartCommand())[0]
+        requests = env.supervisor.handle(
+            ProcessScanResult(
+                scan.generation,
+                ProcessSnapshot(tracked=tracked, tracked_running=True, found=tracked),
+            )
+        )
+
+        assert env.supervisor.state == LifecycleState.STOPPED
+        assert env.pm.launch_calls == []
+        # The tracked process stays owned: detection reports it, we do not
+        # launch a second server.
+        assert env.pm.tracked_identity == tracked
+        assert isinstance(requests[0], RosterPersistRequest)
+
+    def test_a_late_start_scan_answer_is_discarded(self, env):
+        scan = env.supervisor.handle(StartCommand())[0]
+        # The start is resolved by a confirmed exit, so its scan is stale.
+        env.supervisor.handle(LaunchResult(scan.generation, None))
+        assert env.supervisor.state == LifecycleState.STOPPED
+
+        assert (
+            env.supervisor.handle(
+                ProcessScanResult(
+                    scan.generation,
+                    ProcessSnapshot(tracked=None, tracked_running=False, found=None),
+                )
+            )
+            == []
+        )
+        assert env.supervisor.state == LifecycleState.STOPPED
 
     def test_roster_commit_updates_snapshot(self, env):
         start_running(env)
@@ -379,23 +428,35 @@ class TestSupervisor:
         )
         assert env.supervisor.state == LifecycleState.STOPPED
 
-    def test_start_guard_blocks_an_unadopted_found_process(self, env):
+    def test_start_guard_refuses_a_process_the_scan_found(self, env):
         found = ProcessIdentity(2002, 20.0)
         env.pm.found = found
         env.pm.alive.add(found.pid)
 
         command = StartCommand()
-        requests = env.supervisor.handle(command)
+        scan = env.supervisor.handle(command)[0]
 
-        assert command.result is False
-        assert requests == []
-        assert env.supervisor.state == LifecycleState.STOPPED
+        assert isinstance(scan, ProcessScanRequest)
+        assert env.supervisor.state == LifecycleState.STARTING
 
         env.supervisor.handle(
+            ProcessScanResult(
+                scan.generation,
+                ProcessSnapshot(tracked=None, tracked_running=False, found=found),
+            )
+        )
+
+        assert env.supervisor.state == LifecycleState.STOPPED
+        assert env.pm.launch_calls == []
+        assert env.pm.tracked_identity is None
+
+        # Detection owns the process it found: it is adopted, not launched.
+        env.supervisor.handle(
             ProcessObservation(
-                0,
+                env.supervisor.generation,
                 ProcessSnapshot(tracked=None, tracked_running=False, found=found),
             )
         )
         assert env.pm.tracked_identity == found
         assert env.supervisor.state == LifecycleState.RUNNING
+        assert env.pm.launch_calls == []
