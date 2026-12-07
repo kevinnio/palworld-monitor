@@ -15,7 +15,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ['3.13']
+        # 3.11 is the interpreter release.yml builds the shipped exe with, so CI
+        # has to cover it; 3.13 is the newest supported version.
+        python-version: ['3.11', '3.13']
 
     steps:
       - name: Checkout code
@@ -32,11 +34,19 @@ jobs:
       - name: Install dependencies
         run: uv sync --python ${{ matrix.python-version }}
 
+      - name: Lint
+        run: uv run poe lint
+
+      - name: Check formatting
+        run: uv run poe format-check
+
       - name: Run unit and integration tests
         run: uv run poe test
 
       - name: Install Playwright browsers
         run: uv run playwright install chromium --with-deps
 
+      # Kept in the same job as the tests: the e2e suite runs on every matrix
+      # interpreter, including 3.11, which is the one the shipped exe is built on.
       - name: Run e2e smoke tests
         run: uv run poe smoke

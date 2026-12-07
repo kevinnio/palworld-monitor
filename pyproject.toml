@@ -5,13 +5,13 @@ description = "PalWorld dedicated server monitor with auto start/stop and web ad
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "flask>=3.1.1",
+    "flask>=3.1.1,<4",
     "flask-limiter>=3.5.0",
     "flask-login>=0.6.3",
     "flask-wtf>=1.2.1",
-    "psutil>=7.0.0",
+    "psutil>=7.0.0,<8",
     "pyyaml>=6.0.2",
-    "requests>=2.32.4",
+    "requests>=2.32.4,<3",
 ]
 
 [dependency-groups]
@@ -48,6 +48,7 @@ test = "pytest -m 'not e2e' --ignore=test/e2e"
 smoke = "pytest -m e2e test/e2e"
 lint = "ruff check src/ test/"
 format = "ruff format src/ test/"
+format-check = "ruff format --check src/ test/"
 build-exe = "python build_exe.py"
 
 [tool.pytest.ini_options]
