@@ -1,4 +1,6 @@
-from typing import List
+from dataclasses import dataclass, field
+from typing import List, Optional
+import contextlib
 import os
 import logging
 import threading
@@ -9,17 +11,51 @@ from src.settings import settings
 from src.events import EventBus, Event
 
 
-class BanlistManager:
-    """Manages the Palworld server banlist.txt file."""
+@dataclass(frozen=True)
+class BanSyncReport:
+    """What one ban reconciliation did, and whether the server confirmed it."""
 
-    def __init__(self, bus: EventBus, banlist_path=None):
+    ok: bool
+    added: List[str] = field(default_factory=list)
+    removed: List[str] = field(default_factory=list)
+    reconciled: bool = False
+    reason: str = ""
+
+    def summary(self) -> str:
+        """Describe the outcome for the log, including what it could not confirm."""
+        changes = f"added {self.added}, removed {self.removed}"
+        if self.reason:
+            return f"ban sync failed: {self.reason}"
+        if not (self.added or self.removed):
+            return "ban sync: banlist.txt already matches the server"
+        confirmed = (
+            "confirmed by the server"
+            if self.reconciled
+            else "server ban list unreadable"
+        )
+        return f"ban sync: {changes} ({confirmed})"
+
+
+class BanlistManager:
+    """Owns the Palworld server's ban state: the file and every ban mutation.
+
+    `banlist.txt` is the server's file and stays the only ban store. This class
+    is the single writer of that file: the dashboard, the REST ban/unban calls
+    and the reconciliation all reach it here, so the file the server reads and
+    the list the dashboard shows come from one place.
+    """
+
+    def __init__(self, bus: EventBus, banlist_path=None, client=None):
         """Initialize the banlist manager.
 
         Args:
             bus: Notification bus for BAN_ADDED/BAN_REMOVED.
             banlist_path: Optional path to banlist.txt. If None, will try to auto-detect.
+            client: Optional REST client for the server side of ban and unban.
+                Ban mutations that need it report a failure without it.
         """
         self.banlist_path = banlist_path or self._detect_banlist_path()
+        self.client = client
         self._lock = threading.RLock()
         self.bus = bus
         self._warn_if_unusable()
@@ -170,6 +206,115 @@ class BanlistManager:
             line.split(",", 1)[0].strip() if line and not line.startswith("#") else None
         )
 
+    @staticmethod
+    def _is_usable_id(steam_id) -> bool:
+        """Return True for a Steam ID that can be stored as one banlist field."""
+        return bool(steam_id) and not any(char in steam_id for char in ",\r\n")
+
+    def _read_server_bans(self) -> Optional[List[str]]:
+        """Ask the REST client which players the server bans, None when unreadable."""
+        if self.client is None:
+            return None
+        try:
+            return self.client.get_banned_players()
+        except Exception:
+            logging.exception("Error reading the server ban list")
+            return None
+
+    def _plan_banlist(self, lines, server_ids):
+        """Plan the file lines that hold exactly the players the server bans.
+
+        Args:
+            lines: Current banlist lines.
+            server_ids: Ordered, unique Steam IDs the server bans.
+
+        Returns:
+            tuple: (lines to write, IDs added, IDs removed). Comments, blank
+            lines and every entry the server still bans keep their text and
+            order; entries the server no longer bans are dropped, and players
+            the server bans that the file does not hold are appended.
+        """
+        kept = []
+        present = set()
+        removed = []
+        banned = set(server_ids)
+        for line in lines:
+            steam_id = self._steam_id(line)
+            if steam_id is None:
+                kept.append(line)
+            elif steam_id in banned:
+                present.add(steam_id)
+                kept.append(line)
+            elif steam_id not in removed:
+                removed.append(steam_id)
+
+        added = [steam_id for steam_id in server_ids if steam_id not in present]
+        if added:
+            if kept and not kept[-1].endswith("\n"):
+                kept.append("\n")
+            kept.extend(f"{steam_id}\n" for steam_id in added)
+
+        return kept, added, removed
+
+    def _write_verified(self, lines, restore=None) -> bool:
+        """Replace the banlist with *lines*, then confirm the file holds them.
+
+        Args:
+            lines: Exact lines the file must hold afterwards.
+            restore: Content to write back when the replacement cannot be
+                confirmed, so a failed sync never leaves a half-applied
+                banlist the server disagrees with.
+
+        Returns:
+            True when the file reads back with the requested lines.
+        """
+        directory = os.path.dirname(os.path.abspath(self.banlist_path))
+        os.makedirs(directory, exist_ok=True)
+
+        temp_path = None
+        try:
+            # Replace only after a complete write so a failed sync cannot truncate other bans.
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=directory,
+                delete=False,
+            ) as file:
+                temp_path = file.name
+                file.writelines(lines)
+
+            os.replace(temp_path, self.banlist_path)
+            temp_path = None
+        except Exception:
+            logging.exception(f"Error writing banlist at {self.banlist_path}")
+            if temp_path is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(temp_path)
+            return False
+
+        try:
+            if self._read_lines() == lines:
+                return True
+            logging.error(
+                f"Banlist at {self.banlist_path} did not read back as written"
+            )
+        except Exception:
+            logging.exception(f"Error verifying banlist at {self.banlist_path}")
+
+        if restore is not None and restore != lines:
+            if self._write_verified(restore):
+                logging.error("Restored the previous banlist content")
+            return False
+
+        return False
+
+    def _publish_ban_changes(self, added: List[str], removed: List[str]):
+        """Notify the added and removed bans, outside the file lock."""
+        for steam_id in removed:
+            self.bus.publish(Event.BAN_REMOVED, {"steam_id": steam_id})
+        for steam_id in added:
+            self.bus.publish(Event.BAN_ADDED, {"steam_id": steam_id})
+
     def get_banned_players(self) -> List[str]:
         """Read and return list of banned Steam IDs from banlist.txt.
 
@@ -221,7 +366,7 @@ class BanlistManager:
             logging.error("Banlist path not configured, cannot add ban")
             return False
 
-        if not steam_id or any(char in steam_id for char in ",\r\n"):
+        if not self._is_usable_id(steam_id):
             return False
 
         with self._lock:
@@ -260,36 +405,147 @@ class BanlistManager:
             logging.error("Banlist path not configured, cannot remove ban")
             return False
 
-        if not steam_id or any(char in steam_id for char in ",\r\n"):
+        if not self._is_usable_id(steam_id):
             return False
 
-        temp_path = None
         with self._lock:
             try:
                 lines = self._read_lines()
                 remaining = [line for line in lines if self._steam_id(line) != steam_id]
                 if remaining == lines:
                     logging.debug(f"Steam ID {steam_id} is not banned")
-                else:
-                    # Replace only after a complete write so a failed unban cannot truncate other bans.
-                    with tempfile.NamedTemporaryFile(
-                        mode="w",
-                        encoding="utf-8",
-                        dir=os.path.dirname(os.path.abspath(self.banlist_path)),
-                        delete=False,
-                    ) as file:
-                        temp_path = file.name
-                        file.writelines(remaining)
-
-                    os.replace(temp_path, self.banlist_path)
-                    temp_path = None
-                    logging.info(f"Successfully removed ban for Steam ID: {steam_id}")
+                    return True
             except Exception:
                 logging.exception(f"Error removing ban for Steam ID {steam_id}")
                 return False
-            finally:
-                if temp_path is not None:
-                    os.unlink(temp_path)
+
+            if not self._write_verified(remaining, restore=lines):
+                return False
+
+            logging.info(f"Successfully removed ban for Steam ID: {steam_id}")
 
         self.bus.publish(Event.BAN_REMOVED, {"steam_id": steam_id})
         return True
+
+    def ban(self, steam_id: str) -> bool:
+        """Ban a player on the server and in its banlist as one operation.
+
+        Args:
+            steam_id: Steam ID to ban
+
+        Returns:
+            True when the server accepted the ban and the file bans that
+            player. A refused REST call is a failure and never writes the file.
+        """
+        if not self._is_usable_id(steam_id):
+            return False
+
+        if self.client is None:
+            logging.error("No REST client configured, cannot ban a player")
+            return False
+
+        if not self.client.ban_player({"steam_id": steam_id}):
+            logging.error(f"Server refused the ban for Steam ID: {steam_id}")
+            return False
+
+        return self.add_ban(steam_id)
+
+    def unban(self, steam_id: str) -> bool:
+        """Unban a player on the server, then converge the file with it.
+
+        Args:
+            steam_id: Steam ID to unban
+
+        Returns:
+            True when the server accepted the unban and the file no longer
+            bans that player. A refused REST call is a failure and never
+            writes the file.
+        """
+        if not self._is_usable_id(steam_id):
+            return False
+
+        if self.client is None:
+            logging.error("No REST client configured, cannot unban a player")
+            return False
+
+        if not self.client.unban_player({"steam_id": steam_id}):
+            logging.error(f"Server refused the unban for Steam ID: {steam_id}")
+            return False
+
+        server_ids = self._read_server_bans()
+        if server_ids is None:
+            # PalServer's REST API reports no ban list, so the file cannot be
+            # reconciled against the server. Drop only the player it just
+            # unbanned, and say so: never rewrite the file from a guess.
+            logging.warning(
+                f"Unbanned Steam ID {steam_id}; the server's ban list is not "
+                "readable, so banlist.txt was not reconciled against it."
+            )
+            return self.remove_ban(steam_id)
+
+        report = self.apply_server_bans(server_ids)
+        return report.ok and steam_id not in server_ids
+
+    def apply_server_bans(self, server_ids) -> BanSyncReport:
+        """Reconcile banlist.txt with the players the server bans.
+
+        Args:
+            server_ids: Steam IDs the server bans, in the order it reports
+                them, or None when its ban list could not be read.
+
+        Returns:
+            BanSyncReport: what changed and whether the server's own list
+                confirmed it. Nothing is written when the server's list is
+                unavailable, so the file is never rewritten from a guess.
+        """
+        if not self.banlist_path:
+            return self._report_failure("banlist path not configured")
+
+        if server_ids is None:
+            return self._report_failure("server ban list is not readable")
+
+        ids, unusable = [], []
+        for steam_id in dict.fromkeys(server_ids):
+            (ids if self._is_usable_id(steam_id) else unusable).append(steam_id)
+        if unusable:
+            logging.warning(
+                f"Ignoring server ban IDs that cannot be stored: {unusable}"
+            )
+
+        with self._lock:
+            try:
+                lines = self._read_lines()
+            except Exception:
+                logging.exception(f"Error reading banlist from {self.banlist_path}")
+                return self._report_failure("banlist read failed")
+
+            planned, added, removed = self._plan_banlist(lines, ids)
+            if planned == lines:
+                report = BanSyncReport(ok=True, reconciled=True)
+                logging.info(report.summary())
+                return report
+
+            if not self._write_verified(planned, restore=lines):
+                return self._report_failure("banlist write could not be verified")
+
+        report = BanSyncReport(ok=True, added=added, removed=removed, reconciled=True)
+        logging.info(report.summary())
+        self._publish_ban_changes(added, removed)
+        return report
+
+    def sync_with_server(self) -> BanSyncReport:
+        """Converge banlist.txt with the ban list the server reports.
+
+        PalServer's REST API has no endpoint listing bans, so today the report
+        says the server's list is unreadable and the file stays untouched. The
+        reconciliation itself is complete: it converges in both directions as
+        soon as a readable ban list is given.
+        """
+        return self.apply_server_bans(self._read_server_bans())
+
+    @staticmethod
+    def _report_failure(reason: str) -> BanSyncReport:
+        """Log a sync failure and return it for the caller to show."""
+        report = BanSyncReport(ok=False, reason=reason)
+        logging.warning(report.summary())
+        return report

@@ -410,7 +410,40 @@ class WebServer:
             self.palworld_controller.start_server()
         elif action == "stopServer":
             self.palworld_controller.stop_server()
+        elif action == "syncBans":
+            return self._handle_sync_bans()
         return self._json_state()
+
+    def _handle_sync_bans(self):
+        """Handle a request to converge the server's banlist with its bans."""
+        report = self.palworld_controller.sync_bans()
+        success = bool(getattr(report, "ok", False))
+        return self._json_state(
+            success=success,
+            message=self._sync_message(report, success),
+        )
+
+    @staticmethod
+    def _sync_message(report, success) -> str:
+        """Present a ban sync report as one line of dashboard feedback."""
+        if not success:
+            reason = getattr(report, "reason", None)
+            if not reason:
+                reason = "the server's ban list could not be read"
+            return f"Bans were not synchronized: {reason}."
+
+        added = list(getattr(report, "added", []) or [])
+        removed = list(getattr(report, "removed", []) or [])
+        if not added and not removed:
+            return "The banlist already matches the players the server bans."
+
+        message = f"Updated the banlist: {len(added)} added, {len(removed)} removed."
+        if not getattr(report, "reconciled", False):
+            message += (
+                " The server does not report its own ban list, so this change is "
+                "not confirmed against it."
+            )
+        return message
 
     def _handle_player_action(self, log_verb, success_message, fail_message, action):
         steam_id = request.form.get("steam_id")

@@ -80,21 +80,11 @@ class PalWorldController:
             return False
 
     def ban_player(self, steam_id):
-        return self._update_ban(
-            steam_id, self.client.ban_player, self.banlist_manager.add_ban
-        )
+        return self.banlist_manager.ban(steam_id)
 
     def unban_player(self, steam_id):
-        return self._update_ban(
-            steam_id, self.client.unban_player, self.banlist_manager.remove_ban
-        )
+        return self.banlist_manager.unban(steam_id)
 
-    def _update_ban(self, steam_id, remote_action, local_action):
-        try:
-            if remote_action({"steam_id": steam_id}):
-                return local_action(steam_id)
-
-            return False
-        except Exception as e:
-            logging.error(f"Error updating ban for {steam_id}: {e}")
-            return False
+    def sync_bans(self):
+        """Converge the server's banlist with the ban list the server reports."""
+        return self.banlist_manager.sync_with_server()

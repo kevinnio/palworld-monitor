@@ -86,6 +86,8 @@
                 </dl>
                 <button id="getStatusBtn" class="btn refresh-btn" type="button" title="Refresh server status and player information"
                     onclick="handleServerAction('getStatus', this)">{{ icon('refresh') }} <span class="btn-label">Refresh Status</span></button>
+                <button id="syncBansBtn" class="btn refresh-btn" type="button" title="Make the server's banlist.txt match the players PalServer bans"
+                    onclick="handleServerAction('syncBans', this)">{{ icon('refresh') }} <span class="btn-label">Sync Bans</span></button>
                 <div id="actionFeedback" class="action-feedback" role="status" aria-live="polite"></div>
                 {% if autoStopEnabled %}
                 {% set auto_stop_active = data.autoStopRemainingSeconds is defined and data.autoStopRemainingSeconds is not none %}
