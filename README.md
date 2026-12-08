@@ -136,8 +136,9 @@ flag; the table above covers them all. Of the `logging.*` settings only
 
 First-run setup writes the `security.*` and `logging.*` blocks with the defaults
 above, and `autoStop.stopDelay` with the same value as its built-in default.
-`palserver.host` is the one key it writes differently from the built-in default,
-as its row says.
+`palserver.host` is the key where first-run setup writes a value that is not the
+built-in default: the built-in is `localhost` (`src/settings.py:72`), the wizard
+writes `127.0.0.1` (`src/setup_wizard.py:173`).
 
 ### Logs
 
