@@ -37,6 +37,10 @@ ExecStart=/home/<your-lgsm-user>/palworld-monitor/dist/palworld-monitor
 Restart=on-failure
 RestartSec=5
 Environment=LOG_LEVEL=INFO
+# `systemctl stop` sends SIGTERM: the monitor then closes the dashboard,
+# releases the game port so clients reach the server directly, and exits 0.
+# It never stops PalServer: the game server keeps running after the monitor is
+# gone, so stop it yourself if you want it down with the monitor.
 
 [Install]
 WantedBy=multi-user.target

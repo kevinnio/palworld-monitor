@@ -183,6 +183,33 @@ untouched.
 </details>
 
 <details>
+<summary>Stopping cleanly (Ctrl+C, `systemctl stop`)</summary>
+
+When the OS asks the monitor to stop, it stops on purpose rather than being
+cut off: Ctrl+C, `SIGTERM` (`systemctl stop`, `kill`), and on Windows the
+console break all run the app's own close sequence, in the order it owns.
+
+- The dashboard closes, so nothing is served from a half-stopped app.
+- The game-port listener is released, so a client reaching the server goes to
+  the server directly.
+- The monitor's own workers are joined, then it exits with status 0.
+
+The Palworld server is not part of that: stopping the monitor leaves it
+running. Auto-stop is what stops an empty server, and it only does that while
+the monitor runs — once the monitor is gone, nothing stops the server and
+nothing starts it. Stop the server yourself (the console, LGSM, `kill`) if you
+want it down with the monitor. A second signal arriving mid-shutdown is
+ignored: the close sequence runs exactly once. `journalctl` shows the path,
+starting with `SIGTERM received; stopping Palworld Monitor`.
+
+`data/players.json` is replaced whole — a temp file in the same folder, then a
+rename — so a kill in the middle of a roster write leaves the previous roster
+readable and no stray files. The close sequence touches only the monitor's own
+files, so the systemd defaults (SIGTERM, `TimeoutStopSec` 90) need no change.
+
+</details>
+
+<details>
 <summary>Running as a service (Linux)</summary>
 
 To survive reboots and restart on crashes, run it under systemd. An example unit
@@ -210,6 +237,11 @@ server. The app's own files (`settings.yaml`, logs, `data/players.json`, the
 folder holding the binary unless you pass `--app-dir`, so `WorkingDirectory`
 no longer decides where they land. Add `--app-dir /home/gameserver/pwserver`
 to `ExecStart` to keep them with an LGSM instance.
+
+`systemctl stop` and `systemctl restart` send `SIGTERM`, which the app answers
+with its close sequence: the dashboard closes and the game port is released for
+the server to take. The Palworld server keeps running — the monitor never
+stops it. See _Stopping cleanly_ above.
 
 </details>
 

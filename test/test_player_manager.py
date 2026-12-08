@@ -250,3 +250,70 @@ class TestPlayerManager:
         assert saved["version"] == 1
         assert list(saved["players"]) == ["76561198000000001"]
         assert PlayerManager(EventBus(), data_file=data_file).players == manager.players
+
+
+class TestPlayerDataIsReplacedWhole:
+    """`players.json` is written to a temp file and renamed, never written in place.
+
+    The roster file is the app's own state, read back at the next start. A
+    process stopped mid-write must leave the previous roster, not a truncated
+    file the next start reads as corrupt, and no stray temp files.
+    """
+
+    @staticmethod
+    def roster_payload(manager, count):
+        """A committed roster of `count` players, as the caller passes to a write."""
+        rows = [
+            ["Alice", f"uid{index}", f"7656119800000000{index}", "10"]
+            for index in range(count)
+        ]
+        return manager.update_players_from_server(rows)
+
+    @pytest.fixture
+    def roster(self, tmp_path):
+        manager = PlayerManager(EventBus(), data_file=str(tmp_path / "players.json"))
+        return manager, tmp_path
+
+    def test_a_saved_roster_leaves_no_temp_file_behind(self, roster):
+        manager, tmp_path = roster
+        target = tmp_path / "players.json"
+
+        manager.write_player_data(self.roster_payload(manager, 5))
+
+        assert [entry.name for entry in tmp_path.iterdir()] == ["players.json"]
+        saved = json.loads(target.read_text(encoding="utf-8"))
+        assert saved["version"] == manager.version
+        assert list(saved["players"]) == [
+            f"7656119800000000{index}" for index in range(5)
+        ]
+
+    def test_a_kill_mid_write_leaves_the_previous_roster_readable(
+        self, roster, monkeypatch
+    ):
+        manager, tmp_path = roster
+        target = tmp_path / "players.json"
+        manager.write_player_data(self.roster_payload(manager, 1))
+        previous = json.loads(target.read_text(encoding="utf-8"))
+        seen = []
+
+        def stop_the_process_midway(_payload, file, **_kwargs):
+            # The write is under way: content is in the temp file, not in the
+            # roster file, which is what a reader would see.
+            file.write('{"version": 1, "players": {"76561198000000002"')
+            file.flush()
+            seen.append(json.loads(target.read_text(encoding="utf-8")))
+            raise SystemExit(0)
+
+        monkeypatch.setattr("src.player_manager.json.dump", stop_the_process_midway)
+
+        manager.players["76561198000000002"] = {
+            "name": "Bob",
+            "steam_id": "76561198000000002",
+            "currently_online": True,
+        }
+        with pytest.raises(SystemExit):
+            manager.write_player_data(dict(manager.players))
+
+        assert seen == [previous]
+        assert json.loads(target.read_text(encoding="utf-8")) == previous
+        assert [entry.name for entry in tmp_path.iterdir()] == ["players.json"]
