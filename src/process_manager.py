@@ -389,8 +389,9 @@ class LGSMProcessManager(OSProcessManager):
 
 def create_process_manager(settings) -> OSProcessManager:
     """Composition helper: pick the backend for this host."""
-    if platform.system().lower() == "linux":
-        if getattr(settings, "useLGSM", False):
-            return LGSMProcessManager(settings)
-        return LinuxProcessManager(settings)
-    return WindowsProcessManager(settings)
+    system = platform.system().lower()
+    if system == "windows":
+        return WindowsProcessManager(settings)
+    if system == "linux" and getattr(settings, "useLGSM", False):
+        return LGSMProcessManager(settings)
+    return LinuxProcessManager(settings)
