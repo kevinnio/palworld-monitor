@@ -724,9 +724,28 @@ class TestIgnoredSettingKeys:
         data = copy.deepcopy(REQUIRED_SETTINGS)
         data["serverName"] = "palworld-01"
 
-        _settings, lines = read_and_report(data, tmp_path, caplog)
+        settings, lines = read_and_report(data, tmp_path, caplog)
 
         assert lines_naming(lines, "serverName")
+        assert not hasattr(settings, "serverName")
+
+    def test_a_wrong_case_or_separator_top_level_key_is_reported_with_suggestion(
+        self, tmp_path, caplog
+    ):
+        data = copy.deepcopy(REQUIRED_SETTINGS)
+        data["auto_stop_delay"] = 300
+        data["pollingrate"] = 10
+
+        settings, lines = read_and_report(data, tmp_path, caplog)
+
+        assert (
+            lines_naming(lines, "auto_stop_delay")[0].count("autoStop.stopDelay") == 1
+        )
+        assert lines_naming(lines, "pollingrate")[0].count("palserver.pollingRate") == 1
+        assert settings.autoStopDelay == DEFAULT_SETTINGS["autoStopDelay"]
+        assert settings.pollingRate == DEFAULT_SETTINGS["pollingRate"]
+        assert not hasattr(settings, "auto_stop_delay")
+        assert not hasattr(settings, "pollingrate")
 
     def test_a_section_written_as_a_value_is_named(self, tmp_path, caplog):
         data = copy.deepcopy(REQUIRED_SETTINGS)

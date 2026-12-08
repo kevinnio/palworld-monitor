@@ -62,8 +62,7 @@ DEFAULT_LOG_SETTINGS = {
 # What the app starts with when `settings.yaml` says nothing about a setting.
 #
 # `autoStopDelay` is 600 here, the same number README.md documents for
-# `autoStop.stopDelay` (README.md:93, "Seconds of an empty server before
-# auto-stop (default `600`)") and the number `src/settings.yaml.example` ships.
+# `autoStop.stopDelay` and the number `src/settings.yaml.example` ships.
 # An install that never writes the key must get the delay the documentation
 # promises: see `test/test_settings.py::test_documented_auto_stop_delay_is_the_code_default`.
 DEFAULT_SETTINGS = {
@@ -225,9 +224,10 @@ def _index_accepted_keys():
 
 _ACCEPTED_KEYS_BY_NAME, _ACCEPTED_KEYS_BY_LEAF = _index_accepted_keys()
 _ACCEPTED_LEAF_NAMES = list(_ACCEPTED_KEYS_BY_LEAF)
-# A setting's own name, written at the top level with a plain value, is a name
-# the app reads, so it is never reported.
-_FLAT_KEY_NAMES = {_folded(name) for name in DEFAULT_SETTINGS}
+# A setting's exact own name, written at the top level with a plain value, is a
+# name the app reads, so it is never reported. Wrong casing or separators do not
+# match an attribute on `Settings` and must be reported as ignored.
+_FLAT_KEY_NAMES = frozenset(DEFAULT_SETTINGS)
 
 
 def _accepted_key_for_leaf(leaf):
@@ -294,7 +294,7 @@ def _find_ignored_keys(data):
         if key in NESTED_KEY_MAPPING:
             ignored.extend(_ignored_keys_in_section(key, value))
         elif isinstance(value, _SCALAR_TYPES):
-            if _folded(key) not in _FLAT_KEY_NAMES:
+            if key not in _FLAT_KEY_NAMES:
                 ignored.append(IgnoredSettingKey(key))
         else:
             ignored.extend(_ignored_keys_below(key, value))
@@ -381,7 +381,7 @@ class Settings:
                         flat_settings[flat_key] = data[domain][nested_key]
 
         for key, value in data.items():
-            if key not in NESTED_KEY_MAPPING and isinstance(value, _SCALAR_TYPES):
+            if key in _FLAT_KEY_NAMES and isinstance(value, _SCALAR_TYPES):
                 flat_settings[key] = value
 
         return flat_settings, _find_ignored_keys(data)
