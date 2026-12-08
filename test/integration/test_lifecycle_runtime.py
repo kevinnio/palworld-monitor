@@ -387,7 +387,7 @@ class TestLifecycleRuntime:
 
             client.players = [["Astra", "uid1", "111", "10"]]
             wait_until(lambda: supervisor.get_snapshot()["playerCount"] == 1)
-            assert self._pending_roster_writes(runtime)
+            wait_until(lambda: bool(self._pending_roster_writes(runtime)))
 
             closer = threading.Thread(target=runtime.close, daemon=True)
             closer.start()

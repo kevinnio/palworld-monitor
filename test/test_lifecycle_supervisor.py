@@ -300,7 +300,7 @@ class TestSupervisor:
         assert len(ticks) == 1
         assert isinstance(ticks[0], PollRequest)
 
-    def test_start_scan_refuses_a_live_tracked_process(self, env):
+    def test_start_scan_adopts_a_live_tracked_process(self, env):
         tracked = ProcessIdentity(1001, 10.0)
         env.pm.identity = tracked
         env.pm.alive.add(tracked.pid)
@@ -313,10 +313,28 @@ class TestSupervisor:
             )
         )
 
+        assert env.supervisor.state == LifecycleState.RUNNING
+        assert env.pm.launch_calls == []
+        assert env.pm.tracked_identity == tracked
+        assert requests == []
+        assert events_of(env, Event.SERVER_STOPPED) == []
+        assert events_of(env, Event.SERVER_STARTED)[-1]["pid"] == tracked.pid
+
+    def test_start_scan_refuses_unconfirmed_live_tracked_pid(self, env):
+        tracked = ProcessIdentity(1001, 10.0)
+        env.pm.identity = tracked
+        env.pm.alive.add(tracked.pid)
+
+        scan = env.supervisor.handle(StartCommand())[0]
+        requests = env.supervisor.handle(
+            ProcessScanResult(
+                scan.generation,
+                ProcessSnapshot(tracked=tracked, tracked_running=True, found=None),
+            )
+        )
+
         assert env.supervisor.state == LifecycleState.STOPPED
         assert env.pm.launch_calls == []
-        # The tracked process stays owned: detection reports it, we do not
-        # launch a second server.
         assert env.pm.tracked_identity == tracked
         assert isinstance(requests[0], RosterPersistRequest)
 
@@ -431,7 +449,7 @@ class TestSupervisor:
         )
         assert env.supervisor.state == LifecycleState.STOPPED
 
-    def test_start_guard_refuses_a_process_the_scan_found(self, env):
+    def test_start_guard_adopts_a_process_the_scan_found(self, env):
         found = ProcessIdentity(2002, 20.0)
         env.pm.found = found
         env.pm.alive.add(found.pid)
@@ -442,24 +460,48 @@ class TestSupervisor:
         assert isinstance(scan, ProcessScanRequest)
         assert env.supervisor.state == LifecycleState.STARTING
 
-        env.supervisor.handle(
+        requests = env.supervisor.handle(
             ProcessScanResult(
                 scan.generation,
                 ProcessSnapshot(tracked=None, tracked_running=False, found=found),
             )
         )
 
-        assert env.supervisor.state == LifecycleState.STOPPED
-        assert env.pm.launch_calls == []
-        assert env.pm.tracked_identity is None
-
-        # Detection owns the process it found: it is adopted, not launched.
-        env.supervisor.handle(
-            ProcessObservation(
-                env.supervisor.generation,
-                ProcessSnapshot(tracked=None, tracked_running=False, found=found),
-            )
-        )
+        assert requests == []
         assert env.pm.tracked_identity == found
         assert env.supervisor.state == LifecycleState.RUNNING
         assert env.pm.launch_calls == []
+        assert events_of(env, Event.SERVER_STOPPED) == []
+
+    def test_banlist_read_runs_outside_state_lock(self, env):
+        import threading
+
+        start_running(env)
+        lock_free_observations = []
+
+        def check_lock_from_other_thread():
+            acquired = env.supervisor._state_lock.acquire(blocking=False)
+            if acquired:
+                env.supervisor._state_lock.release()
+            lock_free_observations.append(acquired)
+
+        real_get_banned = env.supervisor.banlist_manager.get_banned_players
+
+        def probe_banlist():
+            worker = threading.Thread(target=check_lock_from_other_thread)
+            worker.start()
+            worker.join(timeout=1)
+            return real_get_banned()
+
+        env.supervisor.banlist_manager.get_banned_players = probe_banlist
+        env.supervisor.get_snapshot()
+        env.supervisor.handle(
+            RosterSample(
+                env.supervisor.generation,
+                env.pm.identity,
+                1,
+                [],
+            )
+        )
+
+        assert lock_free_observations == [True, True]

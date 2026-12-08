@@ -400,14 +400,16 @@ class TestPalWorldController:
         assert harness.controller.state == LifecycleState.STOPPED
         assert harness.pm.tracked_identity is None
 
-        # The accepted start is refused by the scan it asked for: a process the
-        # scan found is not ours to launch, so the state falls back to STOPPED.
+        # The start scan finds the live server and adopts it directly instead
+        # of launching a duplicate or bouncing through STOPPED.
         assert harness.controller.start_server() is True
-        wait_until(lambda: harness.controller.state == LifecycleState.STOPPED)
+        wait_until(lambda: harness.controller.state == LifecycleState.RUNNING)
+        assert harness.pm.tracked_identity == identity
         assert harness.pm.launch_calls == []
+        assert harness.events_of(Event.SERVER_STOPPED) == []
 
         gate.set()
-        wait_until(lambda: harness.controller.state == LifecycleState.RUNNING)
+        assert harness.controller.state == LifecycleState.RUNNING
         assert harness.pm.tracked_identity == identity
         assert harness.pm.launch_calls == []
 

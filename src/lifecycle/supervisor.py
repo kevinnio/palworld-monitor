@@ -111,6 +111,9 @@ class Supervisor:
 
     def get_snapshot(self) -> dict:
         """One consistent view of lifecycle, roster and server telemetry."""
+        # Read banlist.txt outside `_state_lock` so disk I/O or ban writes
+        # never block lifecycle state transitions or snapshot readers.
+        banned_players = list(self.banlist_manager.get_banned_players())
         with self._state_lock:
             return {
                 "revision": self._revision,
@@ -118,7 +121,7 @@ class Supervisor:
                 "playerData": self._player_data,
                 "playerCount": self.player_manager.get_player_count(),
                 "players": self.player_manager.get_all_players(),
-                "banned_players": list(self.banlist_manager.get_banned_players()),
+                "banned_players": banned_players,
                 "palServerName": self._server_name,
                 "palServerVersion": self._server_version,
                 "uptimeSeconds": self._uptime_seconds,
@@ -348,20 +351,24 @@ class Supervisor:
         return self._handle_process_snapshot(observation.snapshot)
 
     def _handle_process_scan_result(self, result: ProcessScanResult) -> list:
-        """Answer the scan guarding a start: launch, or fall back to ``STOPPED``.
+        """Answer the scan guarding a start: launch, adopt, or fall back to ``STOPPED``.
 
-        Any live process in the scan — the tracked one, or one it reports as
-        PalServer — belongs to a server this generation does not own, so the
-        start is refused the way a failed launch is and detection adopts the
-        process it reports. A tracked PID is never live here: starting a
-        generation always cleared the previous one.
+        If the scan found a live PalServer, adopt it directly instead of
+        bouncing through ``STOPPED`` (which would emit ``SERVER_STOPPED`` and
+        make auto-start race the live server for the game port). If only an
+        unconfirmed tracked PID is alive, refuse the launch and return to
+        ``STOPPED`` so detection can reconcile it.
         """
         with self._state_lock:
             if result.generation != self._generation:
                 return []  # a start that has already been resolved
             if self._state != LifecycleState.STARTING:
                 return []
-        if result.snapshot.tracked_running or result.snapshot.found is not None:
+        if result.snapshot.found is not None:
+            logging.warning("A Palworld server is already running; adopting it.")
+            self._adopt(result.snapshot.found)
+            return []
+        if result.snapshot.tracked_running:
             logging.warning("A Palworld server is already running.")
             return self._commit_down()
         return [LaunchRequest(result.generation)]
@@ -523,6 +530,7 @@ class Supervisor:
         )
 
     def _publish_status(self, state: str, generation: int):
+        banned_players = list(self.banlist_manager.get_banned_players())
         with self._state_lock:
             revision = self._bump_revision_locked()
             payload = {
@@ -530,7 +538,7 @@ class Supervisor:
                 "state": state,
                 "playerData": self._player_data,
                 "playerCount": self.player_manager.get_player_count(),
-                "banned_players": list(self.banlist_manager.get_banned_players()),
+                "banned_players": banned_players,
                 "generation": generation,
             }
         self.bus.publish(Event.SERVER_STATUS, payload)
