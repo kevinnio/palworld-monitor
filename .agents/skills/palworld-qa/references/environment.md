@@ -131,6 +131,17 @@ echo $!
 On Windows the venv `python.exe` shim spawns a real uv-python child. Two
 `PalServer-Dummy.py` processes mean one server, not a duplicate.
 
+## Reading the dashboard
+
+The tab a QA run opens is a background tab, and a browser can throttle or
+freeze a page it is not showing: its DOM then stops tracking the server and
+reads as a state that already ended. Judge transitions from a page you loaded
+for that check — reload, then snapshot, and use a text wait for the state the
+transition produces (for example the auto-stop countdown
+`Auto-stopping in`, then `Start Server` for the stopped state). A snapshot that
+keeps reporting the same "Last updated" time is the page, not the app: confirm
+against `<app-dir>/logs/palworld-monitor.log` before calling it a failure.
+
 ## Browser dialogs
 
 Kick, ban, unban, and stop open the in-page `<dialog id="confirmDialog">`, not
