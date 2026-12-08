@@ -231,10 +231,15 @@ def main():
     if settings.updateCheck:
         start_update_check()
 
-    run_app(palworld_controller, process_manager, bus)
+    run_app(palworld_controller, process_manager, bus, settings)
 
 
-def run_app(palworld_controller: PalWorldController, process_manager, bus: EventBus):
+def run_app(
+    palworld_controller: PalWorldController,
+    process_manager,
+    bus: EventBus,
+    settings,
+):
     """Keep the process alive for the app's lifetime, then release what was built.
 
     The dashboard serves here when it is enabled; with it off, the app holds the

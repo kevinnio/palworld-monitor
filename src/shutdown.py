@@ -1,15 +1,15 @@
 """Clean shutdown when the OS asks the process to stop.
 
 Every worker the app starts is a daemon, and `main()` parks in the dashboard (or
-in a plain wait when the dashboard is off), so without a handler a
-`systemctl stop` ends the process where it stands: the PalServer this run started
-keeps running, the auto-start listener keeps the game port, and a roster write in
-progress is left torn.
+in a plain wait when the dashboard is off). Without a stop-signal handler,
+`SIGTERM` (`systemctl stop`) terminates the process immediately without letting
+in-flight lifecycle work finish or flushing queued roster writes to disk.
 
-The handler runs the app's own close sequence, on the main thread — where that
-sequence already belongs — and then raises `SystemExit`, so the parked `main()`
-unwinds through the `finally` it has always used. There is one close path, not a
-second one, and nothing here owns a thread.
+The handler only records the signal and raises `SystemExit(0)` — doing no I/O,
+logging, or locking inside the signal frame — so the parked `main()` (including
+the HTTP server) unwinds first and runs the app's single close sequence in its
+`finally` block. Stopping the monitor releases only the monitor's own resources;
+a running PalServer is left alone.
 """
 
 import logging
@@ -22,16 +22,20 @@ STOP_SIGNAL_NAMES = ("SIGTERM", "SIGINT", "SIGBREAK")
 
 
 def install_signal_handlers(shutdown):
-    """Run *shutdown* on the first stop signal, and return it as a guarded callable.
+    """Unwind on the first stop signal, and return *shutdown* as a guarded callable.
 
-    The returned callable is what `main()` should use for its own exit too, so
-    the close sequence has exactly one runner: a signal, or `main()` returning,
-    never both. A second signal arriving while the sequence runs is ignored.
+    The signal handler itself only records the signal name and raises
+    `SystemExit(0)` so callers unwind (closing the HTTP listener first) and run
+    the returned callable from their `finally` block in normal execution
+    context — never inside a signal frame, never twice. Any signal arriving once
+    shutdown has begun is ignored and logged after cleanup.
 
     Signals the platform does not define are skipped, as is a signal the host
     will not let us take; the app then behaves as it did before this handler.
     """
     running = False
+    received_signal = None
+    ignored_signals = []
 
     def run_shutdown() -> bool:
         """Run *shutdown* at most once; report whether this call ran it."""
@@ -39,16 +43,23 @@ def install_signal_handlers(shutdown):
         if running:
             return False
         running = True
-        shutdown()
+        if received_signal is not None:
+            logging.info(f"{received_signal} received; stopping Palworld Monitor")
+        try:
+            shutdown()
+        finally:
+            while ignored_signals:
+                ignored = ignored_signals.pop(0)
+                logging.info(f"{ignored} ignored: Palworld Monitor is already stopping")
         return True
 
     def handle(signum, _frame):
+        nonlocal received_signal
         name = signal.Signals(signum).name
-        if running:
-            logging.info(f"{name} ignored: Palworld Monitor is already stopping")
+        if running or received_signal is not None:
+            ignored_signals.append(name)
             return
-        logging.info(f"{name} received; stopping Palworld Monitor")
-        run_shutdown()
+        received_signal = name
         raise SystemExit(0)
 
     for name in STOP_SIGNAL_NAMES:

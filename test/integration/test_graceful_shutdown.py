@@ -133,9 +133,11 @@ def app(settings, tmp_path, monkeypatch):
     controller._supervisor.server_stopping_cooldown = 0
     controller._supervisor.poll_interval = 0
 
-    monkeypatch.setattr(main_module, "settings", settings)
     yield SimpleNamespace(
-        controller=controller, process_manager=process_manager, bus=bus
+        controller=controller,
+        process_manager=process_manager,
+        bus=bus,
+        settings=settings,
     )
     controller.close()
 
@@ -205,7 +207,9 @@ class TestCloseSequenceRunsOnce:
         monkeypatch.setattr(main_module, "print_web_link", lambda port: None)
 
         with caplog.at_level(logging.INFO):
-            main_module.run_app(app.controller, app.process_manager, app.bus)
+            main_module.run_app(
+                app.controller, app.process_manager, app.bus, app.settings
+            )
         watcher.join(10)
 
         assert not watcher.is_alive()
@@ -226,7 +230,9 @@ class TestStopSignalRunsTheCloseSequence:
 
         with caplog.at_level(logging.INFO):
             with pytest.raises(SystemExit) as raised:
-                main_module.run_app(app.controller, app.process_manager, app.bus)
+                main_module.run_app(
+                    app.controller, app.process_manager, app.bus, app.settings
+                )
 
         assert raised.value.code == 0
         assert "SIGINT received; stopping Palworld Monitor" in caplog.text
@@ -248,7 +254,9 @@ class TestStopSignalRunsTheCloseSequence:
 
         with caplog.at_level(logging.INFO):
             with pytest.raises(SystemExit) as raised:
-                main_module.run_app(app.controller, app.process_manager, app.bus)
+                main_module.run_app(
+                    app.controller, app.process_manager, app.bus, app.settings
+                )
 
         assert raised.value.code == 0
         assert "SIGTERM received; stopping Palworld Monitor" in caplog.text
@@ -283,7 +291,9 @@ class TestStopSignalRunsTheCloseSequence:
 
         with caplog.at_level(logging.INFO):
             with pytest.raises(SystemExit) as raised:
-                main_module.run_app(app.controller, app.process_manager, app.bus)
+                main_module.run_app(
+                    app.controller, app.process_manager, app.bus, app.settings
+                )
         watcher.join(10)
 
         assert raised.value.code == 0
@@ -293,3 +303,34 @@ class TestStopSignalRunsTheCloseSequence:
         assert app.process_manager.terminate_calls == []
         assert "SIGINT ignored: Palworld Monitor is already stopping" in caplog.text
         assert caplog.text.count("received; stopping Palworld Monitor") == 1
+
+    def test_signal_unwinds_before_running_close_sequence(
+        self, app, settings, monkeypatch
+    ):
+        """The signal handler only raises SystemExit; cleanup runs after the server unwinds."""
+        settings.useWebServer = True
+        events = []
+
+        class RecordingDashboard:
+            def __init__(self, controller, bus=None, settings=None):
+                pass
+
+            def run(self):
+                try:
+                    deliver(signal.SIGINT)
+                finally:
+                    events.append("web_unwound")
+
+            def close(self):
+                events.append("web_close")
+
+        monkeypatch.setattr(main_module, "WebServer", RecordingDashboard)
+        monkeypatch.setattr(main_module, "print_web_link", lambda port: None)
+
+        with pytest.raises(SystemExit) as raised:
+            main_module.run_app(
+                app.controller, app.process_manager, app.bus, app.settings
+            )
+
+        assert raised.value.code == 0
+        assert events == ["web_unwound", "web_close"]
