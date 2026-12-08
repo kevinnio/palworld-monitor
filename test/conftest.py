@@ -53,57 +53,57 @@ def cleanup_pid_files():
 
 
 @pytest.fixture
-def mock_settings(monkeypatch):
-    """Shared settings fixture with all required attributes."""
-    mock = MagicMock()
-    mock.palworldServerHost = "localhost"
-    mock.palworldServerPort = 8211
-    mock.palworldRESTPort = 8212
-    mock.palworldServerAdminPassword = "test_admin_password"
-    mock.palworldServerExePath = "/path/to/PalServer.exe"
-    mock.palworldMainProcessName = "PalServer-Win64-Shipping-Cmd.exe"
-    mock.palworldExeArguments = "-test-args"
-    mock.useWebServer = True
-    mock.webServerPort = 8213
-    mock.webUsername = "test_admin"
-    mock.webPassword = "test_web_password"
-    mock.sessionSecretKey = "test_secret_key_123456789012345678901234567890"
-    mock.sessionTimeout = 3600
-    mock.maxLoginAttempts = 5
-    mock.lockoutDuration = 300
-    mock.rateLimitEnabled = True
-    mock.rateLimitRequests = 100
-    mock.rateLimitWindow = 60
-    mock.autoStart = True
-    mock.autoStop = True
-    mock.autoStopDelay = 120
-    mock.updateCheck = False
-    mock.enablePlayerTracking = True
-    mock.pollingRate = 5
-    mock.controlServerThroughWeb = True
-    mock.showServerIPAddress = False
-    mock.firstPacketPattern = b"\x09\x08\x00"
+def settings():
+    """The settings instance the objects under test are constructed with.
 
-    # Patch settings import in all modules that use it
-    monkeypatch.setattr("src.api_clients.settings", mock)
-    monkeypatch.setattr("src.lifecycle.supervisor.settings", mock)
-    monkeypatch.setattr("src.lifecycle.runtime.settings", mock)
-    monkeypatch.setattr("src.auto_start.settings", mock)
-    monkeypatch.setattr("src.player_manager.settings", mock)
-    monkeypatch.setattr("src.banlist_manager.settings", mock)
-    monkeypatch.setattr("src.process_manager.settings", mock)
-    monkeypatch.setattr("src.web_server.settings", mock)
-    return mock
+    A real ``Settings`` carrying the values the shared fixture set before. Nothing
+    patches a module-level settings: each test passes this instance to the
+    constructor of the object it exercises, so that object reads only the
+    instance it was given.
+    """
+    from src.settings import Settings
+
+    settings = Settings()
+    settings.palworldServerHost = "localhost"
+    settings.palworldServerPort = 8211
+    settings.palworldRESTPort = 8212
+    settings.palworldServerAdminPassword = "test_admin_password"
+    settings.palworldServerExePath = "/path/to/PalServer.exe"
+    settings.palworldMainProcessName = "PalServer-Win64-Shipping-Cmd.exe"
+    settings.palworldExeArguments = "-test-args"
+    settings.useWebServer = True
+    settings.webServerPort = 8213
+    settings.webUsername = "test_admin"
+    settings.webPassword = "test_web_password"
+    settings.sessionSecretKey = "test_secret_key_123456789012345678901234567890"
+    settings.sessionTimeout = 3600
+    settings.maxLoginAttempts = 5
+    settings.lockoutDuration = 300
+    settings.rateLimitEnabled = True
+    settings.rateLimitRequests = 100
+    settings.rateLimitWindow = 60
+    settings.autoStart = True
+    settings.autoStop = True
+    settings.autoStopDelay = 120
+    settings.updateCheck = False
+    settings.enablePlayerTracking = True
+    settings.pollingRate = 5
+    settings.controlServerThroughWeb = True
+    settings.showServerIPAddress = False
+    settings.firstPacketPattern = b"\x09\x08\x00"
+    return settings
 
 
 @pytest.fixture
-def client(web_app_factory, mock_settings):
+def client(web_app_factory, settings):
     """Create an unauthenticated Flask test client with proper credentials configured."""
     return web_app_factory.app.test_client()
 
 
 @pytest.fixture
-def web_app_factory():
+def web_app_factory(
+    settings,
+):
     from src.events import EventBus
     from src.web_server import WebServer
 
@@ -122,7 +122,7 @@ def web_app_factory():
     controller.ban_player.return_value = True
     controller.unban_player.return_value = True
 
-    server = WebServer(controller, bus=EventBus())
+    server = WebServer(controller, settings=settings, bus=EventBus())
     # Ensure Flask app has a secret key for CSRF token generation in templates
     server.app.secret_key = "test_secret_key_123456789012345678901234567890"
     server.app.config["WTF_CSRF_ENABLED"] = False  # disable CSRF validation in tests
@@ -131,7 +131,7 @@ def web_app_factory():
 
 
 @pytest.fixture
-def auth_client(web_app_factory, mock_settings):
+def auth_client(web_app_factory, settings):
     """Create a Flask test client pre-authenticated as the admin user.
 
     This fixture logs in with valid credentials and returns a client that can access
@@ -139,7 +139,7 @@ def auth_client(web_app_factory, mock_settings):
 
     Args:
         web_app_factory: Real WebServer instance with Flask app
-        mock_settings: Test credentials (username=test_admin, password=test_web_password)
+        settings: Test credentials (username=test_admin, password=test_web_password)
 
     Returns:
         Flask test client with active session
@@ -149,8 +149,8 @@ def auth_client(web_app_factory, mock_settings):
     response = auth_client.post(
         "/login",
         data={
-            "username": mock_settings.webUsername,
-            "password": mock_settings.webPassword,
+            "username": settings.webUsername,
+            "password": settings.webPassword,
         },
         follow_redirects=False,
     )

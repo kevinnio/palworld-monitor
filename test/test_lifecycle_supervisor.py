@@ -95,20 +95,25 @@ class FakeProcessManager:
 
 
 @pytest.fixture
-def env(mock_settings, tmp_path, request):
-    mock_settings.pollingRate = 0.01
-    mock_settings.autoStop = False
-    mock_settings.autoStopDelay = 60
+def env(settings, tmp_path, request):
+    settings.pollingRate = 0.01
+    settings.autoStop = False
+    settings.autoStopDelay = 60
     bus = EventBus()
     pm = FakeProcessManager()
-    players = PlayerManager(bus=bus, data_file=str(tmp_path / "players.json"))
-    bans = BanlistManager(bus=bus, banlist_path=str(tmp_path / "banlist.txt"))
+    players = PlayerManager(
+        settings=settings, bus=bus, data_file=str(tmp_path / "players.json")
+    )
+    bans = BanlistManager(
+        settings=settings, bus=bus, banlist_path=str(tmp_path / "banlist.txt")
+    )
     clock = FakeClock()
     supervisor = Supervisor(
         pm,
         players,
         bans,
         bus,
+        settings=settings,
         clock=clock,
         telemetry_enabled=getattr(request, "param", False),
     )
@@ -210,11 +215,9 @@ class TestSupervisor:
         assert supervisor.get_snapshot()["uptimeSeconds"] is None
         assert telemetry_request().needs_version
 
-    def test_snapshot_reports_auto_stop_countdown_only_while_empty(
-        self, env, mock_settings
-    ):
-        mock_settings.autoStop = True
-        mock_settings.autoStopDelay = 120
+    def test_snapshot_reports_auto_stop_countdown_only_while_empty(self, env, settings):
+        settings.autoStop = True
+        settings.autoStopDelay = 120
         identity = start_running(env)
         generation = env.supervisor.generation
 
@@ -248,13 +251,13 @@ class TestSupervisor:
         env.supervisor.handle(ProcessObservation(0, empty))
         assert len(events_of(env, Event.SERVER_STOPPED)) == 1
 
-    def test_disabled_auto_stop_never_arms_or_stops(self, env, mock_settings):
+    def test_disabled_auto_stop_never_arms_or_stops(self, env, settings):
         """features.autoStop: false — an idle empty server stays up indefinitely."""
-        mock_settings.autoStop = False
+        settings.autoStop = False
         start_running(env)
 
         for seq in (1, 2, 3):
-            env.clock.advance(mock_settings.autoStopDelay + 60)
+            env.clock.advance(settings.autoStopDelay + 60)
             env.supervisor.handle(
                 RosterSample(env.supervisor.generation, env.pm.identity, seq, [])
             )

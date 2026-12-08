@@ -21,17 +21,17 @@ def make_snapshot(**overrides):
     return snapshot
 
 
-def make_server(mock_settings, snapshot=None):
+def make_server(settings, snapshot=None):
     bus = EventBus()
     controller = MagicMock()
     controller.get_snapshot.return_value = snapshot or make_snapshot()
-    server = WebServer(controller, bus=bus)
+    server = WebServer(controller, settings=settings, bus=bus)
     server.app.config["WTF_CSRF_ENABLED"] = False
     return server, controller, bus
 
 
 class TestWebServerCommittedSnapshots:
-    def test_initial_cache_is_one_controller_snapshot(self, mock_settings):
+    def test_initial_cache_is_one_controller_snapshot(self, settings):
         snapshot = make_snapshot(
             state="RUNNING",
             playerData="ok",
@@ -46,15 +46,13 @@ class TestWebServerCommittedSnapshots:
             ],
             banned_players=["999"],
         )
-        server, controller, _ = make_server(mock_settings, snapshot)
+        server, controller, _ = make_server(settings, snapshot)
 
         assert controller.get_snapshot.call_count == 1
         assert server.snapshot == snapshot
 
-    def test_committed_event_refreshes_and_broadcasts_the_same_snapshot(
-        self, mock_settings
-    ):
-        server, controller, bus = make_server(mock_settings)
+    def test_committed_event_refreshes_and_broadcasts_the_same_snapshot(self, settings):
+        server, controller, bus = make_server(settings)
         sse_queue = queue.Queue()
         server._sse_clients.append(sse_queue)
 
@@ -89,9 +87,9 @@ class TestWebServerCommittedSnapshots:
         assert payload["data"] == updated
         assert payload["data"]["state"] == "RUNNING"
         assert payload["data"]["playerData"] == "ok"
-        assert payload["autoStopDelay"] == round(mock_settings.autoStopDelay)
+        assert payload["autoStopDelay"] == round(settings.autoStopDelay)
 
-    def test_json_state_reads_exactly_one_snapshot(self, mock_settings):
+    def test_json_state_reads_exactly_one_snapshot(self, settings):
         snapshot = make_snapshot(
             revision=2,
             state="STOPPING",
@@ -107,7 +105,7 @@ class TestWebServerCommittedSnapshots:
             ],
             banned_players=["999"],
         )
-        server, controller, _ = make_server(mock_settings, snapshot)
+        server, controller, _ = make_server(settings, snapshot)
         controller.get_snapshot.reset_mock()
 
         with server.app.test_request_context():
@@ -121,24 +119,24 @@ class TestWebServerCommittedSnapshots:
         assert body["data"]["players"] == snapshot["players"]
         assert body["data"]["banned_players"] == ["999"]
 
-    def test_ban_event_refreshes_snapshot(self, mock_settings):
-        server, controller, bus = make_server(mock_settings)
+    def test_ban_event_refreshes_snapshot(self, settings):
+        server, controller, bus = make_server(settings)
         controller.get_snapshot.return_value = make_snapshot(banned_players=["999"])
 
         bus.publish(Event.BAN_ADDED, {"steam_id": "999"})
 
         assert server.snapshot["banned_players"] == ["999"]
 
-    def test_lifecycle_event_refreshes_snapshot(self, mock_settings):
-        server, controller, bus = make_server(mock_settings)
+    def test_lifecycle_event_refreshes_snapshot(self, settings):
+        server, controller, bus = make_server(settings)
         controller.get_snapshot.return_value = make_snapshot(state="STARTING")
 
         bus.publish(Event.LIFECYCLE_CHANGED, {"state": "STARTING", "generation": 2})
 
         assert server.snapshot["state"] == "STARTING"
 
-    def test_close_unsubscribes_idempotently(self, mock_settings):
-        server, _, bus = make_server(mock_settings)
+    def test_close_unsubscribes_idempotently(self, settings):
+        server, _, bus = make_server(settings)
         assert bus.subscriber_count() > 0
 
         server.close()
@@ -147,7 +145,7 @@ class TestWebServerCommittedSnapshots:
         server.close()
         assert bus.subscriber_count() == 0
 
-    def test_stream_initial_payload_is_the_committed_snapshot(self, mock_settings):
+    def test_stream_initial_payload_is_the_committed_snapshot(self, settings):
         snapshot = make_snapshot(
             revision=3,
             state="RUNNING",
@@ -163,7 +161,7 @@ class TestWebServerCommittedSnapshots:
             ],
             banned_players=["999"],
         )
-        server, controller, _ = make_server(mock_settings, snapshot)
+        server, controller, _ = make_server(settings, snapshot)
         controller.get_snapshot.reset_mock()
 
         with server.app.test_request_context():
@@ -177,9 +175,9 @@ class TestWebServerCommittedSnapshots:
         assert payload["data"]["playerData"] == "unavailable"
         response.response.close()
 
-    def test_stale_revision_is_not_broadcast(self, mock_settings):
+    def test_stale_revision_is_not_broadcast(self, settings):
         current = make_snapshot(revision=3, state="RUNNING")
-        server, controller, _ = make_server(mock_settings, current)
+        server, controller, _ = make_server(settings, current)
         sse_queue = queue.Queue()
         server._sse_clients.append(sse_queue)
 
@@ -192,8 +190,8 @@ class TestWebServerCommittedSnapshots:
         assert server.snapshot["revision"] == 3
         assert server.snapshot["state"] == "RUNNING"
 
-    def test_equal_revision_ban_refresh_is_applied(self, mock_settings):
-        server, controller, bus = make_server(mock_settings, make_snapshot(revision=3))
+    def test_equal_revision_ban_refresh_is_applied(self, settings):
+        server, controller, bus = make_server(settings, make_snapshot(revision=3))
         sse_queue = queue.Queue()
         server._sse_clients.append(sse_queue)
         controller.get_snapshot.return_value = make_snapshot(
@@ -206,9 +204,9 @@ class TestWebServerCommittedSnapshots:
         payload = json.loads(sse_queue.get_nowait().removeprefix("data: ").strip())
         assert payload["data"]["banned_players"] == ["999"]
 
-    def test_initial_stream_snapshot_precedes_queued_updates(self, mock_settings):
+    def test_initial_stream_snapshot_precedes_queued_updates(self, settings):
         server, controller, bus = make_server(
-            mock_settings, make_snapshot(revision=1, state="STOPPED")
+            settings, make_snapshot(revision=1, state="STOPPED")
         )
         response = server._handle_stream()
 
@@ -228,9 +226,9 @@ class TestWebServerCommittedSnapshots:
 
         assert revisions == [1, 1, 2]
 
-    def test_get_banned_uses_committed_snapshot(self, mock_settings):
+    def test_get_banned_uses_committed_snapshot(self, settings):
         snapshot = make_snapshot(banned_players=["111", "222"])
-        server, controller, _ = make_server(mock_settings, snapshot)
+        server, controller, _ = make_server(settings, snapshot)
 
         with server.app.test_request_context():
             response = server._handle_get_banned()

@@ -83,17 +83,19 @@ def dummy_process():
 
 
 @pytest.fixture
-def rest_client(mock_settings, dummy_process):
+def rest_client(settings, dummy_process):
     """A RestClient aimed at the dummy, with its password."""
-    mock_settings.palworldServerAdminPassword = "palworld123"
-    return RestClient()
+    settings.palworldServerAdminPassword = "palworld123"
+    return RestClient(
+        settings,
+    )
 
 
-def ban_manager(rest_client, tmp_path, content=""):
+def ban_manager(rest_client, tmp_path, settings, content=""):
     path = tmp_path / "banlist.txt"
     path.write_text(content)
     return BanlistManager(
-        bus=EventBus(), banlist_path=str(path), client=rest_client
+        settings=settings, bus=EventBus(), banlist_path=str(path), client=rest_client
     ), path
 
 
@@ -102,8 +104,8 @@ def server_roster():
     return {player["userId"] for player in response.json()["players"]}
 
 
-def test_ban_reaches_the_server_and_the_file(rest_client, tmp_path):
-    manager, path = ban_manager(rest_client, tmp_path)
+def test_ban_reaches_the_server_and_the_file(rest_client, tmp_path, settings):
+    manager, path = ban_manager(rest_client, tmp_path, settings)
 
     assert manager.ban("steam_002") is True
 
@@ -111,24 +113,30 @@ def test_ban_reaches_the_server_and_the_file(rest_client, tmp_path):
     assert "steam_002" not in server_roster()
 
 
-def test_refused_server_ban_leaves_the_file_alone(mock_settings, tmp_path):
+def test_refused_server_ban_leaves_the_file_alone(settings, tmp_path):
     """A REST call that never lands is not a ban the file should record."""
-    manager, path = ban_manager(rest_client_unavailable(mock_settings), tmp_path)
+    manager, path = ban_manager(rest_client_unavailable(settings), tmp_path, settings)
 
     assert manager.ban("steam_002") is False
 
     assert path.read_text() == ""
 
 
-def rest_client_unavailable(mock_settings):
+def rest_client_unavailable(settings):
     """A client whose server is not listening: every call fails."""
-    mock_settings.palworldRESTPort = 8299
-    mock_settings.palworldServerAdminPassword = "palworld123"
-    return RestClient()
+    settings.palworldRESTPort = 8299
+    settings.palworldServerAdminPassword = "palworld123"
+    return RestClient(
+        settings,
+    )
 
 
-def test_unban_drops_only_the_player_the_server_released(rest_client, tmp_path, caplog):
-    manager, path = ban_manager(rest_client, tmp_path, content="steam_001\nsteam_002\n")
+def test_unban_drops_only_the_player_the_server_released(
+    rest_client, tmp_path, caplog, settings
+):
+    manager, path = ban_manager(
+        rest_client, tmp_path, settings=settings, content="steam_001\nsteam_002\n"
+    )
 
     with caplog.at_level("WARNING"):
         assert manager.unban("steam_002") is True
@@ -139,9 +147,11 @@ def test_unban_drops_only_the_player_the_server_released(rest_client, tmp_path, 
 
 
 def test_sync_says_the_server_list_is_unreadable_and_writes_nothing(
-    rest_client, tmp_path
+    rest_client, tmp_path, settings
 ):
-    manager, path = ban_manager(rest_client, tmp_path, content="steam_001\n")
+    manager, path = ban_manager(
+        rest_client, tmp_path, settings=settings, content="steam_001\n"
+    )
 
     report = manager.sync_with_server()
 
@@ -149,7 +159,7 @@ def test_sync_says_the_server_list_is_unreadable_and_writes_nothing(
     assert path.read_text() == "steam_001\n"
 
 
-def dashboard(rest_client, tmp_path, mock_settings):
+def dashboard(rest_client, tmp_path, settings):
     """The real facade and ban owner behind a Flask test client."""
     from unittest.mock import MagicMock
 
@@ -158,23 +168,26 @@ def dashboard(rest_client, tmp_path, mock_settings):
     player_manager.get_all_players.return_value = []
 
     bus = EventBus()
-    banlist, path = ban_manager(rest_client, tmp_path, content="steam_001\n")
+    banlist, path = ban_manager(
+        rest_client, tmp_path, settings=settings, content="steam_001\n"
+    )
     controller = PalWorldController(
+        settings=settings,
         client=rest_client,
         process_manager=MagicMock(),
         player_manager=player_manager,
         banlist_manager=banlist,
         bus=bus,
     )
-    server = WebServer(controller, bus=bus)
+    server = WebServer(controller, settings=settings, bus=bus)
     server.app.secret_key = "test_secret_key_123456789012345678901234567890"
     server.app.config["WTF_CSRF_ENABLED"] = False
     client = server.app.test_client()
     client.post(
         "/login",
         data={
-            "username": mock_settings.webUsername,
-            "password": mock_settings.webPassword,
+            "username": settings.webUsername,
+            "password": settings.webPassword,
         },
         follow_redirects=False,
     )
@@ -182,9 +195,9 @@ def dashboard(rest_client, tmp_path, mock_settings):
 
 
 def test_dashboard_ban_writes_the_file_through_the_ban_owner(
-    rest_client, tmp_path, mock_settings
+    rest_client, tmp_path, settings
 ):
-    client, path = dashboard(rest_client, tmp_path, mock_settings)
+    client, path = dashboard(rest_client, tmp_path, settings)
 
     response = client.post("/ban", data={"steam_id": "steam_003"})
 
@@ -194,9 +207,9 @@ def test_dashboard_ban_writes_the_file_through_the_ban_owner(
 
 
 def test_dashboard_unban_writes_the_file_through_the_ban_owner(
-    rest_client, tmp_path, mock_settings
+    rest_client, tmp_path, settings
 ):
-    client, path = dashboard(rest_client, tmp_path, mock_settings)
+    client, path = dashboard(rest_client, tmp_path, settings)
 
     response = client.post("/unban", data={"steam_id": "steam_001"})
 
@@ -206,9 +219,9 @@ def test_dashboard_unban_writes_the_file_through_the_ban_owner(
 
 
 def test_dashboard_sync_reports_the_failure_and_keeps_the_file(
-    rest_client, tmp_path, mock_settings
+    rest_client, tmp_path, settings
 ):
-    client, path = dashboard(rest_client, tmp_path, mock_settings)
+    client, path = dashboard(rest_client, tmp_path, settings)
 
     response = client.post("/action", data={"action": "syncBans"})
 
@@ -218,10 +231,8 @@ def test_dashboard_sync_reports_the_failure_and_keeps_the_file(
     assert path.read_text() == "steam_001\n"
 
 
-def test_dashboard_shows_the_bans_the_owner_records(
-    rest_client, tmp_path, mock_settings
-):
-    client, path = dashboard(rest_client, tmp_path, mock_settings)
+def test_dashboard_shows_the_bans_the_owner_records(rest_client, tmp_path, settings):
+    client, path = dashboard(rest_client, tmp_path, settings)
 
     assert client.post("/ban", data={"steam_id": "steam_003"}).get_json()["success"]
 

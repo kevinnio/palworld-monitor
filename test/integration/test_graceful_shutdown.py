@@ -108,21 +108,24 @@ def restore_signal_handlers():
 
 
 @pytest.fixture
-def app(mock_settings, tmp_path, monkeypatch):
+def app(settings, tmp_path, monkeypatch):
     """What `run_app()` wires: a real controller on fakes, headless, no auto-start."""
-    mock_settings.pollingRate = 0.01
-    mock_settings.autoStop = False
-    mock_settings.autoStart = False
-    mock_settings.useWebServer = False
+    settings.pollingRate = 0.01
+    settings.autoStop = False
+    settings.autoStart = False
+    settings.useWebServer = False
 
     bus = EventBus()
     process_manager = FakeProcessManager()
     controller = PalWorldController(
+        settings=settings,
         client=FakeClient(),
         process_manager=process_manager,
-        player_manager=PlayerManager(bus=bus, data_file=str(tmp_path / "players.json")),
+        player_manager=PlayerManager(
+            settings=settings, bus=bus, data_file=str(tmp_path / "players.json")
+        ),
         banlist_manager=BanlistManager(
-            banlist_path=str(tmp_path / "banlist.txt"), bus=bus
+            settings=settings, banlist_path=str(tmp_path / "banlist.txt"), bus=bus
         ),
         bus=bus,
     )
@@ -130,7 +133,7 @@ def app(mock_settings, tmp_path, monkeypatch):
     controller._supervisor.server_stopping_cooldown = 0
     controller._supervisor.poll_interval = 0
 
-    monkeypatch.setattr(main_module, "settings", mock_settings)
+    monkeypatch.setattr(main_module, "settings", settings)
     yield SimpleNamespace(
         controller=controller, process_manager=process_manager, bus=bus
     )
@@ -163,10 +166,10 @@ class TestCloseSequenceRunsOnce:
         assert "SIGINT ignored: Palworld Monitor is already stopping" in caplog.text
 
     def test_the_dashboard_returning_closes_once_and_a_signal_during_that_is_ignored(
-        self, app, mock_settings, monkeypatch, caplog
+        self, app, settings, monkeypatch, caplog
     ):
         """The dashboard ending is one exit; a signal arriving in that close does nothing."""
-        mock_settings.useWebServer = True
+        settings.useWebServer = True
         identity = running_server(app.controller, app.process_manager)
         close_started = threading.Event()
         finish_close = threading.Event()
@@ -181,7 +184,7 @@ class TestCloseSequenceRunsOnce:
         class DashboardThatStops:
             """Stands in for the web server: `run()` returns, as when it shuts down."""
 
-            def __init__(self, controller, bus=None):
+            def __init__(self, controller, bus=None, settings=None):
                 self.closed = False
 
             def run(self):
