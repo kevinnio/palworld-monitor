@@ -130,15 +130,15 @@ keeps reading it and prints where to move it.
 | `logging.compress` | — | Turn backup compression off (default `true`) |
 | `logging.retentionDays` | — | Days of old logs to keep (default 30, `0` keeps them all) |
 
-⚑ = required on first run. Passwords are masked in logs. `--help` lists every
-flag; the table above covers them all. Of the `logging.*` settings only
-`logging.dir` has a flag (`--log-dir`), the rest are file-only.
+⚑ = required on first run. Passwords are masked in logs. Run with `--help` to
+list every CLI flag. Of the `logging.*` settings only `logging.dir` has a flag
+(`--log-dir`), the rest are file-only.
 
 First-run setup writes the `security.*` and `logging.*` blocks with the defaults
 above, and `autoStop.stopDelay` with the same value as its built-in default.
 `palserver.host` is the key where first-run setup writes a value that is not the
-built-in default: the built-in is `localhost` (`src/settings.py:72`), the wizard
-writes `127.0.0.1` (`src/setup_wizard.py:174`).
+built-in default: the built-in is `localhost` (`src/settings.py`), the wizard
+writes `127.0.0.1` (`src/setup_wizard.py`).
 
 ### Logs
 
@@ -149,7 +149,7 @@ shows the same log lines, so under systemd `journalctl` works too.
 Nothing to maintain: history is kept across restarts, old entries are
 compressed and pruned on their own (at startup, on each rotation, and hourly),
 and the folder stays small even after months unattended. Want more detail? Set
-`LOG_LEVEL=DEBUG` (`src/logging_setup.py:113`). The table above covers the knobs
+`LOG_LEVEL=DEBUG` (`src/logging_setup.py`). The table above covers the knobs
 if you want to keep logs longer, larger, or in a different folder.
 
 </details>
@@ -204,8 +204,11 @@ starting with `SIGTERM received; stopping Palworld Monitor`.
 
 `data/players.json` is replaced whole — a temp file in the same folder, then a
 rename — so a kill in the middle of a roster write leaves the previous roster
-readable and no stray files. The close sequence touches only the monitor's own
-files, so the systemd defaults (SIGTERM, `TimeoutStopSec` 90) need no change.
+readable and no stray files. On native installs, shutdown finishes well within
+systemd's default `TimeoutStopSec` (90 s). On LinuxGSM installs, an in-flight
+LGSM start or stop can take up to 120 s (the monitor waits up to 150 s for it to
+finish), so raise `TimeoutStopSec=150` in the unit file if you want `systemctl
+stop` to wait out an in-flight LGSM command.
 
 </details>
 
