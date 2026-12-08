@@ -28,7 +28,7 @@ class TestBanlistManager:
         "exe_dir", [".", "Pal/Binaries/Win64", "Pal/Binaries/Linux"]
     )
     @pytest.mark.parametrize("exists", [False, True])
-    def test_detects_native_banlist(self, tmp_path, mock_settings, exe_dir, exists):
+    def test_detects_native_banlist(self, tmp_path, settings, exe_dir, exists):
         binaries = tmp_path / "Pal/Binaries"
         binaries.mkdir(parents=True)
         native = tmp_path / "Pal/Saved/SaveGames/banlist.txt"
@@ -36,89 +36,87 @@ class TestBanlistManager:
             native.parent.mkdir(parents=True)
             native.write_text("steam_123,UID123\n")
 
-        mock_settings.palworldServerExePath = str(tmp_path / exe_dir / "PalServer.exe")
-        manager = BanlistManager(EventBus())
+        settings.palworldServerExePath = str(tmp_path / exe_dir / "PalServer.exe")
+        manager = BanlistManager(EventBus(), settings)
 
         assert manager.banlist_path == str(native)
         assert manager.get_banned_players() == (["steam_123"] if exists else [])
 
-    def test_detects_lgsm_banlist_under_serverfiles(self, tmp_path, mock_settings):
+    def test_detects_lgsm_banlist_under_serverfiles(self, tmp_path, settings):
         serverfiles = tmp_path / "serverfiles/Pal/Binaries/Linux"
         serverfiles.mkdir(parents=True)
-        mock_settings.palworldServerExePath = str(tmp_path / "pwserver")
+        settings.palworldServerExePath = str(tmp_path / "pwserver")
 
-        manager = BanlistManager(EventBus())
+        manager = BanlistManager(EventBus(), settings)
 
         assert manager.banlist_path == str(
             tmp_path / "serverfiles/Pal/Saved/SaveGames/banlist.txt"
         )
 
     def test_default_banlist_is_next_to_the_server_when_nothing_is_found(
-        self, tmp_path, mock_settings, monkeypatch
+        self, tmp_path, settings, monkeypatch
     ):
         monkeypatch.chdir(tmp_path)
-        mock_settings.palworldServerExePath = "python"
+        settings.palworldServerExePath = "python"
 
-        manager = BanlistManager(EventBus())
+        manager = BanlistManager(EventBus(), settings)
 
         # The e2e dummy and any unrecognized layout rely on this: no Pal tree,
         # so the banlist stays a plain banlist.txt next to the executable.
         assert manager.banlist_path == str(tmp_path / "banlist.txt")
 
-    def test_native_pairs_are_unique_ids(self, tmp_path):
+    def test_native_pairs_are_unique_ids(self, tmp_path, settings):
         path = tmp_path / "banlist.txt"
         path.write_text("# Bans\nsteam_123,UID123\nsteam_123\n steam_456,UID456\n")
-        manager = BanlistManager(EventBus(), str(path))
+        manager = BanlistManager(EventBus(), settings, str(path))
 
         assert manager.get_banned_players() == ["steam_123", "steam_456"]
         assert manager.is_banned("steam_123") is True
 
-    def test_native_layout_does_not_use_stale_legacy_banlist(
-        self, tmp_path, mock_settings
-    ):
+    def test_native_layout_does_not_use_stale_legacy_banlist(self, tmp_path, settings):
         binaries = tmp_path / "Pal/Binaries/Win64"
         binaries.mkdir(parents=True)
         (binaries / "banlist.txt").write_text("steam_stale\n")
-        mock_settings.palworldServerExePath = str(binaries / "PalServer.exe")
+        settings.palworldServerExePath = str(binaries / "PalServer.exe")
 
-        manager = BanlistManager(EventBus())
+        manager = BanlistManager(EventBus(), settings)
 
         assert manager.banlist_path == str(tmp_path / "Pal/Saved/SaveGames/banlist.txt")
 
     @pytest.mark.parametrize("steam_id", ["", "steam_123,UID", "steam_123\nsteam_456"])
-    def test_invalid_id_does_not_change_file(self, tmp_path, steam_id):
+    def test_invalid_id_does_not_change_file(self, tmp_path, steam_id, settings):
         path = tmp_path / "banlist.txt"
         path.write_text("steam_123,UID123\n")
-        manager = BanlistManager(EventBus(), str(path))
+        manager = BanlistManager(EventBus(), settings, str(path))
 
         assert manager.add_ban(steam_id) is False
         assert manager.remove_ban(steam_id) is False
         assert path.read_text() == "steam_123,UID123\n"
 
-    def test_add_preserves_native_entries_and_comments(self, tmp_path):
+    def test_add_preserves_native_entries_and_comments(self, tmp_path, settings):
         path = tmp_path / "banlist.txt"
         original = "# Bans\nsteam_123,UID123"
         path.write_text(original)
-        manager = BanlistManager(EventBus(), str(path))
+        manager = BanlistManager(EventBus(), settings, str(path))
 
         assert manager.add_ban("steam_123") is True
         assert path.read_text() == original
         assert manager.add_ban("steam_456") is True
         assert path.read_text() == original + "\nsteam_456\n"
 
-    def test_remove_preserves_other_native_entries(self, tmp_path):
+    def test_remove_preserves_other_native_entries(self, tmp_path, settings):
         path = tmp_path / "banlist.txt"
         path.write_text("# Bans\nsteam_123,UID123\nsteam_123\n\nsteam_456,UID456\n")
-        manager = BanlistManager(EventBus(), str(path))
+        manager = BanlistManager(EventBus(), settings, str(path))
 
         assert manager.remove_ban("steam_123") is True
         assert path.read_text() == "# Bans\n\nsteam_456,UID456\n"
 
     @pytest.mark.parametrize("action", ["add_ban", "remove_ban"])
-    def test_read_failure_does_not_overwrite_bans(self, tmp_path, action):
+    def test_read_failure_does_not_overwrite_bans(self, tmp_path, action, settings):
         path = tmp_path / "banlist.txt"
         path.write_text("steam_123,UID123\n")
-        manager = BanlistManager(EventBus(), str(path))
+        manager = BanlistManager(EventBus(), settings, str(path))
 
         with patch.object(
             manager, "_read_lines", side_effect=PermissionError("read denied")
@@ -127,10 +125,10 @@ class TestBanlistManager:
 
         assert path.read_text() == "steam_123,UID123\n"
 
-    def test_failed_replace_leaves_original_and_no_temp_file(self, tmp_path):
+    def test_failed_replace_leaves_original_and_no_temp_file(self, tmp_path, settings):
         path = tmp_path / "banlist.txt"
         path.write_text("steam_123,UID123\nsteam_456,UID456\n")
-        manager = BanlistManager(EventBus(), str(path))
+        manager = BanlistManager(EventBus(), settings, str(path))
 
         with patch(
             "src.banlist_manager.os.replace",
@@ -141,12 +139,12 @@ class TestBanlistManager:
         assert path.read_text() == "steam_123,UID123\nsteam_456,UID456\n"
         assert list(tmp_path.iterdir()) == [path]
 
-    def test_notification_does_not_hold_file_lock(self, tmp_path):
+    def test_notification_does_not_hold_file_lock(self, tmp_path, settings):
         import threading
         from src.events import Event
 
         bus = EventBus()
-        manager = BanlistManager(bus, str(tmp_path / "banlist.txt"))
+        manager = BanlistManager(bus, settings, str(tmp_path / "banlist.txt"))
         read_done = threading.Event()
         observed = []
 
@@ -172,30 +170,33 @@ class TestBanlistManager:
         cleanup_temp_file(temp_file_path)
 
     @pytest.fixture
-    def banlist_manager(self, temp_banlist_file):
+    def banlist_manager(self, temp_banlist_file, settings):
         """Create a BanlistManager instance with temporary banlist file."""
-        return BanlistManager(bus=EventBus(), banlist_path=temp_banlist_file)
+        return BanlistManager(
+            settings=settings, bus=EventBus(), banlist_path=temp_banlist_file
+        )
 
-    def test_initialization_with_path(self, temp_banlist_file):
+    def test_initialization_with_path(self, temp_banlist_file, settings):
         """Test initialization with explicit banlist path."""
-        manager = BanlistManager(bus=EventBus(), banlist_path=temp_banlist_file)
+        manager = BanlistManager(
+            settings=settings, bus=EventBus(), banlist_path=temp_banlist_file
+        )
         assert manager.banlist_path == temp_banlist_file
 
-    def test_initialization_without_path(self, temp_dir):
+    def test_initialization_without_path(self, temp_dir, settings):
         """Test initialization without explicit path can read and write banlist."""
         # Use a temporary directory for the server executable path
         temp_server_exe = os.path.join(temp_dir, "PalServer.exe")
 
-        with patch("src.banlist_manager.settings") as mock_settings:
-            mock_settings.palworldServerExePath = temp_server_exe
-            manager = BanlistManager(bus=EventBus())
-            # Test behavior: manager can read banlist (even if empty)
-            banned_ids = manager.get_banned_players()
-            assert isinstance(banned_ids, list)
-            # Test behavior: manager can add bans
-            result = manager.add_ban("TestSteamID")
-            assert result is True
-            assert manager.is_banned("TestSteamID") is True
+        settings.palworldServerExePath = temp_server_exe
+        manager = BanlistManager(settings=settings, bus=EventBus())
+        # Test behavior: manager can read banlist (even if empty)
+        banned_ids = manager.get_banned_players()
+        assert isinstance(banned_ids, list)
+        # Test behavior: manager can add bans
+        result = manager.add_ban("TestSteamID")
+        assert result is True
+        assert manager.is_banned("TestSteamID") is True
 
     def test_get_banned_players(self, banlist_manager):
         """Test reading banlist from file."""
@@ -204,21 +205,25 @@ class TestBanlistManager:
         assert "SteamID2" in banned_ids
         assert len(banned_ids) == 2
 
-    def test_get_banned_players_empty_file(self):
+    def test_get_banned_players_empty_file(self, settings):
         """Test reading from empty banlist file."""
         temp_file_path = create_temp_file_with_content("", suffix=".txt")
 
         try:
-            manager = BanlistManager(bus=EventBus(), banlist_path=temp_file_path)
+            manager = BanlistManager(
+                settings=settings, bus=EventBus(), banlist_path=temp_file_path
+            )
             banned_ids = manager.get_banned_players()
             assert banned_ids == []
         finally:
             cleanup_temp_file(temp_file_path)
 
-    def test_get_banned_players_nonexistent_file(self, tmp_path):
+    def test_get_banned_players_nonexistent_file(self, tmp_path, settings):
         """Test reading from nonexistent banlist file."""
         manager = BanlistManager(
-            bus=EventBus(), banlist_path=str(tmp_path / "missing" / "banlist.txt")
+            settings=settings,
+            bus=EventBus(),
+            banlist_path=str(tmp_path / "missing" / "banlist.txt"),
         )
         banned_ids = manager.get_banned_players()
         assert banned_ids == []
@@ -278,14 +283,16 @@ class TestBanlistManager:
         assert banlist_manager.is_banned("SteamID2") is True
         assert banlist_manager.is_banned("SteamID999") is False
 
-    def test_banlist_strips_whitespace(self):
+    def test_banlist_strips_whitespace(self, settings):
         """Test that banlist reading strips whitespace."""
         temp_file_path = create_temp_file_with_content(
             "  SteamID1  \nSteamID2\n  SteamID3  ", suffix=".txt"
         )
 
         try:
-            manager = BanlistManager(bus=EventBus(), banlist_path=temp_file_path)
+            manager = BanlistManager(
+                settings=settings, bus=EventBus(), banlist_path=temp_file_path
+            )
             banned_ids = manager.get_banned_players()
             assert "SteamID1" in banned_ids
             assert "SteamID2" in banned_ids
@@ -295,28 +302,32 @@ class TestBanlistManager:
         finally:
             cleanup_temp_file(temp_file_path)
 
-    def test_banlist_ignores_empty_lines(self):
+    def test_banlist_ignores_empty_lines(self, settings):
         """Test that banlist reading ignores empty lines."""
         temp_file_path = create_temp_file_with_content(
             "SteamID1\n\nSteamID2\n\n\nSteamID3", suffix=".txt"
         )
 
         try:
-            manager = BanlistManager(bus=EventBus(), banlist_path=temp_file_path)
+            manager = BanlistManager(
+                settings=settings, bus=EventBus(), banlist_path=temp_file_path
+            )
             banned_ids = manager.get_banned_players()
             assert len(banned_ids) == 3
             assert "" not in banned_ids
         finally:
             cleanup_temp_file(temp_file_path)
 
-    def test_add_ban_creates_file(self):
+    def test_add_ban_creates_file(self, settings):
         """Test that adding ban creates file if it doesn't exist."""
         import tempfile
 
         temp_file = tempfile.mktemp(suffix=".txt")
 
         try:
-            manager = BanlistManager(bus=EventBus(), banlist_path=temp_file)
+            manager = BanlistManager(
+                settings=settings, bus=EventBus(), banlist_path=temp_file
+            )
             result = manager.add_ban("SteamID1")
 
             assert result is True
@@ -326,22 +337,24 @@ class TestBanlistManager:
         finally:
             cleanup_temp_file(temp_file)
 
-    def test_access_warnings_writable_file(self, tmp_path):
+    def test_access_warnings_writable_file(self, tmp_path, settings):
         path = tmp_path / "banlist.txt"
         path.write_text("steam_123,UID123\n")
 
-        manager = BanlistManager(EventBus(), str(path))
+        manager = BanlistManager(EventBus(), settings, str(path))
 
         assert manager.access_warnings() == []
 
-    def test_access_warnings_missing_file_in_writable_dir(self, tmp_path):
-        manager = BanlistManager(EventBus(), str(tmp_path / "banlist.txt"))
+    def test_access_warnings_missing_file_in_writable_dir(self, tmp_path, settings):
+        manager = BanlistManager(EventBus(), settings, str(tmp_path / "banlist.txt"))
 
         assert manager.access_warnings() == []
 
-    def test_access_warnings_missing_parent_dir_below_writable_dir(self, tmp_path):
+    def test_access_warnings_missing_parent_dir_below_writable_dir(
+        self, tmp_path, settings
+    ):
         manager = BanlistManager(
-            EventBus(), str(tmp_path / "missing" / "dir" / "banlist.txt")
+            EventBus(), settings, str(tmp_path / "missing" / "dir" / "banlist.txt")
         )
 
         assert manager.access_warnings() == []
@@ -349,12 +362,12 @@ class TestBanlistManager:
     @pytest.mark.skipif(
         not POSIX_PERMISSIONS_ENFORCED, reason="needs a non-root POSIX account"
     )
-    def test_access_warnings_unreadable_file(self, tmp_path):
+    def test_access_warnings_unreadable_file(self, tmp_path, settings):
         path = tmp_path / "banlist.txt"
         path.write_text("")
         path.chmod(0o200)  # appendable, but not readable
 
-        warnings = BanlistManager(EventBus(), str(path)).access_warnings()
+        warnings = BanlistManager(EventBus(), settings, str(path)).access_warnings()
 
         assert len(warnings) == 1
         assert "Cannot read" in warnings[0]
@@ -365,12 +378,12 @@ class TestBanlistManager:
     @pytest.mark.skipif(
         not POSIX_PERMISSIONS_ENFORCED, reason="needs a non-root POSIX account"
     )
-    def test_access_warnings_unwritable_file(self, tmp_path):
+    def test_access_warnings_unwritable_file(self, tmp_path, settings):
         path = tmp_path / "banlist.txt"
         path.write_text("")
         path.chmod(0o400)  # readable, but not writable
 
-        warnings = BanlistManager(EventBus(), str(path)).access_warnings()
+        warnings = BanlistManager(EventBus(), settings, str(path)).access_warnings()
 
         assert len(warnings) == 1
         assert "Cannot write" in warnings[0]
@@ -378,10 +391,10 @@ class TestBanlistManager:
 
         assert f"running as user '{getpass.getuser()}'" in warnings[0]
 
-    def test_access_warnings_no_banlist_path(self, mock_settings):
-        mock_settings.palworldServerExePath = None
+    def test_access_warnings_no_banlist_path(self, settings):
+        settings.palworldServerExePath = None
 
-        warnings = BanlistManager(EventBus()).access_warnings()
+        warnings = BanlistManager(EventBus(), settings).access_warnings()
 
         assert len(warnings) == 1
         assert "not found" in warnings[0]
@@ -391,41 +404,43 @@ class TestBanlistManager:
         [(False, True), (True, False)],
     )
     def test_startup_warning_skipped_when_feature_disabled(
-        self, tmp_path, mock_settings, monkeypatch, caplog, web_enabled, player_tracking
+        self, tmp_path, settings, monkeypatch, caplog, web_enabled, player_tracking
     ):
-        mock_settings.useWebServer = web_enabled
-        mock_settings.enablePlayerTracking = player_tracking
+        settings.useWebServer = web_enabled
+        settings.enablePlayerTracking = player_tracking
         monkeypatch.setattr(
             BanlistManager, "access_warnings", lambda _self: ["banlist problem"]
         )
 
         with caplog.at_level(logging.WARNING):
-            BanlistManager(EventBus(), str(tmp_path / "banlist.txt"))
+            BanlistManager(EventBus(), settings, str(tmp_path / "banlist.txt"))
 
         assert "banlist problem" not in caplog.text
 
     def test_startup_warning_logged_when_features_enabled(
-        self, tmp_path, mock_settings, monkeypatch, caplog
+        self, tmp_path, settings, monkeypatch, caplog
     ):
-        mock_settings.useWebServer = True
-        mock_settings.enablePlayerTracking = True
+        settings.useWebServer = True
+        settings.enablePlayerTracking = True
         monkeypatch.setattr(
             BanlistManager, "access_warnings", lambda _self: ["banlist problem"]
         )
 
         with caplog.at_level(logging.WARNING):
-            BanlistManager(EventBus(), str(tmp_path / "banlist.txt"))
+            BanlistManager(EventBus(), settings, str(tmp_path / "banlist.txt"))
 
         assert "banlist problem" in caplog.text
 
-    def test_banlist_ignores_comments(self):
+    def test_banlist_ignores_comments(self, settings):
         """Test that banlist reading ignores comment lines."""
         temp_file_path = create_temp_file_with_content(
             "# This is a comment\nSteamID1\n# Another comment\nSteamID2", suffix=".txt"
         )
 
         try:
-            manager = BanlistManager(bus=EventBus(), banlist_path=temp_file_path)
+            manager = BanlistManager(
+                settings=settings, bus=EventBus(), banlist_path=temp_file_path
+            )
             banned_ids = manager.get_banned_players()
             assert len(banned_ids) == 2
             assert "SteamID1" in banned_ids
@@ -472,11 +487,11 @@ class TestBanOwnershipAndReconciliation:
 
     NATIVE = "# Bans\nsteam_123,UID123\nsteam_456,UID456\n"
 
-    def managed(self, tmp_path, client, content=NATIVE):
+    def managed(self, tmp_path, client, settings, content=NATIVE):
         """A manager over a real file, plus that file."""
         path = tmp_path / "banlist.txt"
         path.write_text(content)
-        return BanlistManager(EventBus(), str(path), client=client), path
+        return BanlistManager(EventBus(), settings, str(path), client=client), path
 
     def recorded(self, manager):
         """Every ban event the manager publishes, in order."""
@@ -492,9 +507,11 @@ class TestBanOwnershipAndReconciliation:
         )
         return events
 
-    def test_apply_server_bans_converges_in_both_directions(self, tmp_path, caplog):
+    def test_apply_server_bans_converges_in_both_directions(
+        self, tmp_path, caplog, settings
+    ):
         server = FakeBanServer(banned=["steam_123", "steam_789"])
-        manager, path = self.managed(tmp_path, server)
+        manager, path = self.managed(tmp_path, server, settings)
         events = self.recorded(manager)
 
         with caplog.at_level(logging.INFO):
@@ -507,8 +524,10 @@ class TestBanOwnershipAndReconciliation:
         assert events == [("removed", "steam_456"), ("added", "steam_789")]
         assert "ban sync" in caplog.text
 
-    def test_apply_server_bans_leaves_a_matching_file_untouched(self, tmp_path):
-        manager, path = self.managed(tmp_path, FakeBanServer())
+    def test_apply_server_bans_leaves_a_matching_file_untouched(
+        self, tmp_path, settings
+    ):
+        manager, path = self.managed(tmp_path, FakeBanServer(), settings)
 
         report = manager.apply_server_bans(["steam_456", "steam_123"])
 
@@ -516,18 +535,22 @@ class TestBanOwnershipAndReconciliation:
         assert path.read_text() == self.NATIVE
 
     def test_apply_server_bans_drops_every_entry_the_server_no_longer_bans(
-        self, tmp_path
+        self, tmp_path, settings
     ):
         content = "# Bans\nsteam_123,UID123\nsteam_123\nsteam_456\n"
-        manager, path = self.managed(tmp_path, FakeBanServer(), content=content)
+        manager, path = self.managed(
+            tmp_path, FakeBanServer(), settings=settings, content=content
+        )
 
         report = manager.apply_server_bans([])
 
         assert report.removed == ["steam_123", "steam_456"]
         assert path.read_text() == "# Bans\n"
 
-    def test_apply_server_bans_without_a_server_list_writes_nothing(self, tmp_path):
-        manager, path = self.managed(tmp_path, FakeBanServer())
+    def test_apply_server_bans_without_a_server_list_writes_nothing(
+        self, tmp_path, settings
+    ):
+        manager, path = self.managed(tmp_path, FakeBanServer(), settings)
         events = self.recorded(manager)
 
         report = manager.apply_server_bans(None)
@@ -537,8 +560,10 @@ class TestBanOwnershipAndReconciliation:
         assert path.read_text() == self.NATIVE
         assert events == []
 
-    def test_apply_server_bans_ignores_ids_that_cannot_be_stored(self, tmp_path):
-        manager, path = self.managed(tmp_path, FakeBanServer())
+    def test_apply_server_bans_ignores_ids_that_cannot_be_stored(
+        self, tmp_path, settings
+    ):
+        manager, path = self.managed(tmp_path, FakeBanServer(), settings)
 
         report = manager.apply_server_bans(
             ["steam_789,UID789", "steam_123", "steam_789"]
@@ -549,8 +574,8 @@ class TestBanOwnershipAndReconciliation:
         assert report.removed == ["steam_456"]
         assert path.read_text() == "# Bans\nsteam_123,UID123\nsteam_789\n"
 
-    def test_unverified_write_restores_the_previous_banlist(self, tmp_path):
-        manager, path = self.managed(tmp_path, FakeBanServer())
+    def test_unverified_write_restores_the_previous_banlist(self, tmp_path, settings):
+        manager, path = self.managed(tmp_path, FakeBanServer(), settings)
         reads = [
             self.NATIVE.splitlines(keepends=True),
             ["stale\n"],
@@ -564,18 +589,20 @@ class TestBanOwnershipAndReconciliation:
         assert "verified" in report.reason
         assert path.read_text() == self.NATIVE
 
-    def test_sync_reports_the_server_list_and_leaves_the_file_alone(self, tmp_path):
+    def test_sync_reports_the_server_list_and_leaves_the_file_alone(
+        self, tmp_path, settings
+    ):
         """The sync path is complete; PalServer gives no ban list to converge with."""
-        manager, path = self.managed(tmp_path, FakeBanServer(readable=False))
+        manager, path = self.managed(tmp_path, FakeBanServer(readable=False), settings)
 
         report = manager.sync_with_server()
 
         assert (report.ok, report.reason) == (False, "server ban list is not readable")
         assert path.read_text() == self.NATIVE
 
-    def test_ban_writes_the_file_after_the_server_accepts(self, tmp_path):
+    def test_ban_writes_the_file_after_the_server_accepts(self, tmp_path, settings):
         server = FakeBanServer(banned=["steam_123"])
-        manager, path = self.managed(tmp_path, server)
+        manager, path = self.managed(tmp_path, server, settings)
         events = self.recorded(manager)
 
         assert manager.ban("steam_789") is True
@@ -584,9 +611,9 @@ class TestBanOwnershipAndReconciliation:
         assert path.read_text() == self.NATIVE + "steam_789\n"
         assert events == [("added", "steam_789")]
 
-    def test_refused_server_ban_writes_nothing(self, tmp_path):
+    def test_refused_server_ban_writes_nothing(self, tmp_path, settings):
         server = FakeBanServer(accepts=False)
-        manager, path = self.managed(tmp_path, server)
+        manager, path = self.managed(tmp_path, server, settings)
         events = self.recorded(manager)
 
         assert manager.ban("steam_789") is False
@@ -594,9 +621,9 @@ class TestBanOwnershipAndReconciliation:
         assert path.read_text() == self.NATIVE
         assert events == []
 
-    def test_unban_reconciles_the_file_with_the_server(self, tmp_path):
+    def test_unban_reconciles_the_file_with_the_server(self, tmp_path, settings):
         server = FakeBanServer(banned=["steam_123", "steam_456"])
-        manager, path = self.managed(tmp_path, server)
+        manager, path = self.managed(tmp_path, server, settings)
         events = self.recorded(manager)
 
         assert manager.unban("steam_123") is True
@@ -605,7 +632,9 @@ class TestBanOwnershipAndReconciliation:
         assert path.read_text() == "# Bans\nsteam_456,UID456\n"
         assert events == [("removed", "steam_123")]
 
-    def test_unban_fails_when_the_server_keeps_banning_the_player(self, tmp_path):
+    def test_unban_fails_when_the_server_keeps_banning_the_player(
+        self, tmp_path, settings
+    ):
         """A 200 that leaves the player banned is not an unban."""
 
         class KeepsBanning(FakeBanServer):
@@ -614,7 +643,7 @@ class TestBanOwnershipAndReconciliation:
                 return True
 
         server = KeepsBanning(banned=["steam_123"])
-        manager, path = self.managed(tmp_path, server)
+        manager, path = self.managed(tmp_path, server, settings)
         events = self.recorded(manager)
 
         assert manager.unban("steam_123") is False
@@ -624,9 +653,11 @@ class TestBanOwnershipAndReconciliation:
         assert path.read_text() == "# Bans\nsteam_123,UID123\n"
         assert events == [("removed", "steam_456")]
 
-    def test_unban_without_a_server_list_drops_only_the_target(self, tmp_path, caplog):
+    def test_unban_without_a_server_list_drops_only_the_target(
+        self, tmp_path, caplog, settings
+    ):
         server = FakeBanServer(banned=["steam_123", "steam_456"], readable=False)
-        manager, path = self.managed(tmp_path, server)
+        manager, path = self.managed(tmp_path, server, settings)
 
         with caplog.at_level(logging.WARNING):
             assert manager.unban("steam_123") is True
@@ -634,9 +665,9 @@ class TestBanOwnershipAndReconciliation:
         assert path.read_text() == "# Bans\nsteam_456,UID456\n"
         assert "was not reconciled" in caplog.text
 
-    def test_refused_server_unban_writes_nothing(self, tmp_path):
+    def test_refused_server_unban_writes_nothing(self, tmp_path, settings):
         server = FakeBanServer(accepts=False)
-        manager, path = self.managed(tmp_path, server)
+        manager, path = self.managed(tmp_path, server, settings)
         events = self.recorded(manager)
 
         assert manager.unban("steam_123") is False
@@ -645,29 +676,29 @@ class TestBanOwnershipAndReconciliation:
         assert events == []
 
     @pytest.mark.parametrize("action", ["ban", "unban"])
-    def test_ban_needs_a_rest_client(self, tmp_path, action):
-        manager, path = self.managed(tmp_path, client=None)
+    def test_ban_needs_a_rest_client(self, tmp_path, action, settings):
+        manager, path = self.managed(tmp_path, settings=settings, client=None)
 
         assert getattr(manager, action)("steam_123") is False
         assert path.read_text() == self.NATIVE
 
     @pytest.mark.parametrize("action", ["ban", "unban"])
-    def test_invalid_id_never_reaches_the_server(self, tmp_path, action):
+    def test_invalid_id_never_reaches_the_server(self, tmp_path, action, settings):
         server = FakeBanServer()
-        manager, path = self.managed(tmp_path, server)
+        manager, path = self.managed(tmp_path, server, settings)
 
         assert getattr(manager, action)("steam_123,UID") is False
 
         assert server.calls == []
         assert path.read_text() == self.NATIVE
 
-    def test_reconcile_publishes_outside_the_file_lock(self, tmp_path):
+    def test_reconcile_publishes_outside_the_file_lock(self, tmp_path, settings):
         import threading
 
         from src.events import Event
 
         server = FakeBanServer(banned=["steam_789"])
-        manager, path = self.managed(tmp_path, server)
+        manager, path = self.managed(tmp_path, server, settings)
         read_done = threading.Event()
         observed = []
 

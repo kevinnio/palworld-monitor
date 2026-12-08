@@ -18,10 +18,12 @@ class PalWorldController:
         player_manager: PlayerManager,
         banlist_manager: BanlistManager,
         bus: EventBus,
+        settings,
         clock=None,
         *,
         telemetry_enabled=False,
     ):
+        self._settings = settings
         self.client = client
         self.process_manager = process_manager
         self.player_manager = player_manager
@@ -32,6 +34,7 @@ class PalWorldController:
             player_manager=player_manager,
             banlist_manager=banlist_manager,
             bus=bus,
+            settings=settings,
             clock=clock,
             telemetry_enabled=telemetry_enabled,
         )
@@ -39,6 +42,7 @@ class PalWorldController:
             supervisor=self._supervisor,
             client=client,
             process_manager=process_manager,
+            settings=settings,
             telemetry_enabled=telemetry_enabled,
             player_manager=player_manager,
         )

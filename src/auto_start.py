@@ -23,7 +23,6 @@ from typing import Optional
 from src.events import EventBus, Event
 from src.lifecycle.messages import LifecycleState
 from src.palworld_control import PalWorldController
-from src.settings import settings
 
 # Known Palworld client UDP handshake prefixes (tracked in
 # test/fixtures/client_probe_packets.yaml).
@@ -35,7 +34,9 @@ class AutoStartManager:
         self,
         palworld_controller: Optional[PalWorldController],
         bus: EventBus,
+        settings,
     ):
+        self._settings = settings
         self.controller: Optional[PalWorldController] = palworld_controller
         self.bus = bus
         self.sock = None
@@ -77,7 +78,7 @@ class AutoStartManager:
 
     def open_palworld_port_socket(self):
         """Open socket before listen. Thread-safe."""
-        palworld_server_port = settings.palworldServerPort
+        palworld_server_port = self._settings.palworldServerPort
         max_retries = 5
         retry_delay = 2
 

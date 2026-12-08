@@ -33,8 +33,10 @@ class TestRestClient:
             ([], (None, None)),
         ],
     )
-    def test_get_server_info(self, mock_settings, payload, expected):
-        client = RestClient()
+    def test_get_server_info(self, settings, payload, expected):
+        client = RestClient(
+            settings,
+        )
         with patch.object(client, "_make_get_request", return_value=payload) as get:
             assert client.get_server_info() == expected
         get.assert_called_once_with("info", timeout=2)
@@ -43,21 +45,25 @@ class TestRestClient:
         "value,expected",
         [(0, 0), (12345, 12345), (-1, None), (True, None), ("42", None), (None, None)],
     )
-    def test_get_server_uptime(self, mock_settings, value, expected):
-        client = RestClient()
+    def test_get_server_uptime(self, settings, value, expected):
+        client = RestClient(
+            settings,
+        )
         with patch.object(
             client, "_make_get_request", return_value={"uptime": value}
         ) as get:
             assert client.get_server_uptime() == expected
         get.assert_called_once_with("metrics", timeout=2)
 
-    def test_make_request_success(self, mock_settings, mock_http_response):
+    def test_make_request_success(self, settings, mock_http_response):
         """Test successful HTTP request returns expected data."""
         mock_http_response.content = b'{"success": true, "data": "test"}'
         mock_http_response.json.return_value = {"success": True, "data": "test"}
 
         with patch("requests.get", return_value=mock_http_response):
-            client = RestClient()
+            client = RestClient(
+                settings,
+            )
             result = client._make_get_request("test")
 
             # Test behavior: request returns the expected data
@@ -68,7 +74,7 @@ class TestRestClient:
         [(200, True), (204, False), (400, False), (401, False), (500, False)],
     )
     def test_moderation_post_returns_true_only_on_success(
-        self, mock_settings, status_code, expected
+        self, settings, status_code, expected
     ):
         """Moderation returns a boolean even when PalServer sends no body."""
         mock_response = MagicMock()
@@ -77,33 +83,39 @@ class TestRestClient:
         mock_response.raise_for_status.return_value = None
 
         with patch("requests.post", return_value=mock_response):
-            client = RestClient()
+            client = RestClient(
+                settings,
+            )
             result = client._make_post_request("test")
 
             assert result is expected
 
-    def test_make_request_connection_error(self, mock_settings):
+    def test_make_request_connection_error(self, settings):
         """Test failed HTTP request with connection error."""
         with patch(
             "requests.get",
             side_effect=requests.exceptions.ConnectionError("Connection failed"),
         ):
-            client = RestClient()
+            client = RestClient(
+                settings,
+            )
             result = client._make_get_request("test")
 
             assert result is None
 
-    def test_make_request_timeout(self, mock_settings):
+    def test_make_request_timeout(self, settings):
         """Test HTTP request timeout."""
         with patch(
             "requests.get", side_effect=requests.exceptions.Timeout("Request timeout")
         ):
-            client = RestClient()
+            client = RestClient(
+                settings,
+            )
             result = client._make_get_request("test")
 
             assert result is None
 
-    def test_make_request_http_error(self, mock_settings):
+    def test_make_request_http_error(self, settings):
         """Test HTTP request with HTTP error status."""
         mock_response = MagicMock()
         mock_response.status_code = 500
@@ -112,7 +124,9 @@ class TestRestClient:
         )
 
         with patch("requests.get", return_value=mock_response):
-            client = RestClient()
+            client = RestClient(
+                settings,
+            )
             result = client._make_get_request("test")
 
             assert result is None
@@ -125,67 +139,88 @@ class TestRestClient:
         ],
     )
     def test_get_player_count(
-        self, mock_settings, mock_http_response, players_data, expected_count
+        self, settings, mock_http_response, players_data, expected_count
     ):
         """Test getting player count with various scenarios."""
         mock_http_response.content = json.dumps({"players": players_data}).encode()
         mock_http_response.json.return_value = {"players": players_data}
 
         with patch("requests.get", return_value=mock_http_response):
-            client = RestClient()
+            client = RestClient(
+                settings,
+            )
             count = client.get_player_count()
 
             assert count == expected_count
 
-    def test_get_player_count_request_fails(self, mock_settings):
+    def test_get_player_count_request_fails(self, settings):
         """Test getting player count when request fails."""
         with patch(
             "requests.get", side_effect=requests.exceptions.RequestException("Error")
         ):
-            client = RestClient()
+            client = RestClient(
+                settings,
+            )
             count = client.get_player_count()
 
             assert count is None
 
-    def test_get_player_names(self, mock_settings, mock_http_response):
+    def test_get_player_names(self, settings, mock_http_response):
         """Test getting player names."""
         player_data = [{"name": "P1", "userId": "u1", "playerId": "p1", "level": "5"}]
         mock_http_response.content = json.dumps(player_data).encode()
         mock_http_response.json.return_value = player_data
 
         with patch("requests.get", return_value=mock_http_response):
-            client = RestClient()
+            client = RestClient(
+                settings,
+            )
             players = client.get_player_names()
 
             assert len(players) == 1
             assert players[0] == ["P1", "p1", "u1", "5"]
 
     def test_get_player_names_empty_success_is_an_empty_roster(
-        self, mock_settings, mock_http_response
+        self, settings, mock_http_response
     ):
         mock_http_response.content = json.dumps({"players": []}).encode()
         mock_http_response.json.return_value = {"players": []}
 
         with patch("requests.get", return_value=mock_http_response):
-            assert RestClient().get_player_names() == []
+            assert (
+                RestClient(
+                    settings,
+                ).get_player_names()
+                == []
+            )
 
-    def test_get_player_names_failure_is_unavailable(self, mock_settings):
+    def test_get_player_names_failure_is_unavailable(self, settings):
         """A failed REST call must not look like a successful empty roster."""
         with patch(
             "requests.get",
             side_effect=requests.exceptions.ConnectionError("Connection failed"),
         ):
-            assert RestClient().get_player_names() is None
+            assert (
+                RestClient(
+                    settings,
+                ).get_player_names()
+                is None
+            )
 
     def test_get_player_names_http_error_is_unavailable(
-        self, mock_settings, mock_http_response
+        self, settings, mock_http_response
     ):
         mock_http_response.raise_for_status.side_effect = requests.exceptions.HTTPError(
             "Server error"
         )
 
         with patch("requests.get", return_value=mock_http_response):
-            assert RestClient().get_player_names() is None
+            assert (
+                RestClient(
+                    settings,
+                ).get_player_names()
+                is None
+            )
 
     @pytest.mark.parametrize(
         "status_code,expected_result",
@@ -195,13 +230,15 @@ class TestRestClient:
             (500, False),
         ],
     )
-    def test_kick_player(self, mock_settings, status_code, expected_result):
+    def test_kick_player(self, settings, status_code, expected_result):
         """Test kicking a player with success and failure scenarios."""
         mock_response = MagicMock()
         mock_response.status_code = status_code
 
         with patch("requests.post", return_value=mock_response) as mock_post:
-            client = RestClient()
+            client = RestClient(
+                settings,
+            )
             player = {"steam_id": "123456789", "name": "TestPlayer"}
             result = client.kick_player(player)
 
@@ -218,13 +255,15 @@ class TestRestClient:
             (500, False),
         ],
     )
-    def test_ban_player(self, mock_settings, status_code, expected_result):
+    def test_ban_player(self, settings, status_code, expected_result):
         """Test banning a player via REST API."""
         mock_response = MagicMock()
         mock_response.status_code = status_code
 
         with patch("requests.post", return_value=mock_response) as mock_post:
-            client = RestClient()
+            client = RestClient(
+                settings,
+            )
             player = {"steam_id": "123456789", "name": "TestPlayer"}
             result = client.ban_player(player)
 
@@ -241,13 +280,15 @@ class TestRestClient:
             (500, False),
         ],
     )
-    def test_unban_player(self, mock_settings, status_code, expected_result):
+    def test_unban_player(self, settings, status_code, expected_result):
         """Test unbanning a player via REST API."""
         mock_response = MagicMock()
         mock_response.status_code = status_code
 
         with patch("requests.post", return_value=mock_response) as mock_post:
-            client = RestClient()
+            client = RestClient(
+                settings,
+            )
             player = {"steam_id": "123456789", "name": "TestPlayer"}
             result = client.unban_player(player)
 
@@ -256,14 +297,19 @@ class TestRestClient:
             _, kwargs = mock_post.call_args
             assert kwargs["json"] == {"userid": "123456789"}
 
-    def test_get_banned_players_is_unreadable_without_any_request(self, mock_settings):
+    def test_get_banned_players_is_unreadable_without_any_request(self, settings):
         """PalServer's REST API lists no bans, so the client must not invent them.
 
         Returning None (not an empty list) is what keeps the ban owner from
         rewriting `banlist.txt` against a list the server never gave.
         """
         with patch("requests.get") as mock_get, patch("requests.post") as mock_post:
-            assert RestClient().get_banned_players() is None
+            assert (
+                RestClient(
+                    settings,
+                ).get_banned_players()
+                is None
+            )
 
         mock_get.assert_not_called()
         mock_post.assert_not_called()

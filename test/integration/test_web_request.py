@@ -118,7 +118,7 @@ class TestFailedLoginFlow:
                 follow_redirects=False,
             ).get_data(as_text=True)
 
-        # mock_settings.maxLoginAttempts is 5; warnings start at two remaining.
+        # settings.maxLoginAttempts is 5; warnings start at two remaining.
         assert "attempts remaining" not in fail_login()
         assert "attempts remaining" not in fail_login()
         assert "2 attempts remaining before lockout" in fail_login()
@@ -186,10 +186,10 @@ class TestIndexPageRendering:
         assert 'id="serverName" class="hero-subtitle">Palpagos Dedicated</p>' in html
 
     def test_ssr_formats_uptime_and_auto_stop_countdown(
-        self, auth_client, web_app_factory, mock_settings
+        self, auth_client, web_app_factory, settings
     ):
-        mock_settings.autoStop = True
-        mock_settings.autoStopDelay = 600
+        settings.autoStop = True
+        settings.autoStopDelay = 600
         snapshot = dict(web_app_factory.palworld_controller.get_snapshot.return_value)
         snapshot.update(
             state="RUNNING", uptimeSeconds=4325, autoStopRemainingSeconds=75
@@ -209,25 +209,25 @@ class TestIndexPageRendering:
         )
 
     def test_server_ip_uses_game_port_and_includes_copy_button(
-        self, auth_client, mock_settings
+        self, auth_client, settings
     ):
-        mock_settings.showServerIPAddress = True
-        mock_settings.palworldServerPort = 8211
-        mock_settings.webServerPort = 8213
+        settings.showServerIPAddress = True
+        settings.palworldServerPort = 8211
+        settings.webServerPort = 8213
 
         html = auth_client.get("/").get_data(as_text=True)
 
-        assert f":{mock_settings.palworldServerPort}</span>" in html
-        assert f":{mock_settings.webServerPort}</span>" not in html
+        assert f":{settings.palworldServerPort}</span>" in html
+        assert f":{settings.webServerPort}</span>" not in html
         assert 'data-copy-target="IP"' in html
 
     @pytest.mark.parametrize(
         "enabled,running", [(False, False), (False, True), (True, False), (True, True)]
     )
     def test_auto_stop_notice_matches_settings_and_state(
-        self, auth_client, web_app_factory, mock_settings, enabled, running
+        self, auth_client, web_app_factory, settings, enabled, running
     ):
-        mock_settings.autoStop = enabled
+        settings.autoStop = enabled
         snapshot = dict(web_app_factory.palworld_controller.get_snapshot.return_value)
         snapshot["state"] = "RUNNING" if running else "STOPPED"
         web_app_factory.palworld_controller.get_snapshot.return_value = snapshot
@@ -277,9 +277,9 @@ class TestIndexPageRendering:
         assert f'<html lang="en" data-theme="{theme}">' in html
 
     def test_dashboard_hides_controls_when_web_control_is_disabled(
-        self, auth_client, mock_settings
+        self, auth_client, settings
     ):
-        mock_settings.controlServerThroughWeb = False
+        settings.controlServerThroughWeb = False
 
         html = auth_client.get("/").get_data(as_text=True)
 
@@ -321,7 +321,7 @@ class TestServerStartStopActions:
         [("startServer", "start_server"), ("stopServer", "stop_server")],
     )
     def test_action_dispatches_to_controller(
-        self, auth_client, web_app_factory, mock_settings, action, method
+        self, auth_client, web_app_factory, settings, action, method
     ):
         """POST /action drives the controller and returns the committed snapshot."""
         response = auth_client.post(
@@ -334,7 +334,7 @@ class TestServerStartStopActions:
         getattr(web_app_factory.palworld_controller, method).assert_called_once()
         body = response.get_json()
         assert body["data"]["state"] == "STOPPED"
-        assert body["autoStopDelay"] == round(mock_settings.autoStopDelay)
+        assert body["autoStopDelay"] == round(settings.autoStopDelay)
 
 
 class TestKickPlayerAction:
@@ -410,7 +410,7 @@ class TestBanStateUpdates:
         getattr(web_app_factory.palworld_controller, method).assert_not_called()
 
     def test_ban_and_unban_update_response_and_sse_without_polling(
-        self, auth_client, web_app_factory, tmp_path
+        self, auth_client, web_app_factory, tmp_path, settings
     ):
         import json
         import queue
@@ -418,7 +418,7 @@ class TestBanStateUpdates:
 
         server = web_app_factory
         controller = server.palworld_controller
-        manager = BanlistManager(server.bus, str(tmp_path / "banlist.txt"))
+        manager = BanlistManager(server.bus, settings, str(tmp_path / "banlist.txt"))
         controller.ban_player.side_effect = manager.add_ban
         controller.unban_player.side_effect = manager.remove_ban
         snapshot = dict(controller.get_snapshot.return_value)
