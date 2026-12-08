@@ -138,7 +138,7 @@ def test_unban_drops_only_the_player_the_server_released(
         rest_client, tmp_path, settings=settings, content="steam_001\nsteam_002\n"
     )
 
-    with caplog.at_level("WARNING"):
+    with caplog.at_level("INFO"):
         assert manager.unban("steam_002") is True
 
     assert path.read_text() == "steam_001\n"
@@ -222,6 +222,10 @@ def test_dashboard_sync_reports_the_failure_and_keeps_the_file(
     rest_client, tmp_path, settings
 ):
     client, path = dashboard(rest_client, tmp_path, settings)
+
+    page = client.get("/")
+    assert page.status_code == 200
+    assert b"syncBansBtn" not in page.data
 
     response = client.post("/action", data={"action": "syncBans"})
 

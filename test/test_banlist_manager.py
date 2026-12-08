@@ -659,7 +659,7 @@ class TestBanOwnershipAndReconciliation:
         server = FakeBanServer(banned=["steam_123", "steam_456"], readable=False)
         manager, path = self.managed(tmp_path, server, settings)
 
-        with caplog.at_level(logging.WARNING):
+        with caplog.at_level(logging.INFO):
             assert manager.unban("steam_123") is True
 
         assert path.read_text() == "# Bans\nsteam_456,UID456\n"
@@ -718,3 +718,33 @@ class TestBanOwnershipAndReconciliation:
         assert report.removed == ["steam_123", "steam_456"]
         assert observed == [True] * len(report.removed)
         assert path.read_text() == "# Bans\nsteam_789\n"
+
+    def test_reconcile_appends_when_file_has_no_trailing_newline(
+        self, tmp_path, settings
+    ):
+        """A banlist without a trailing newline verifies cleanly after appending."""
+        manager, path = self.managed(
+            tmp_path, client=None, settings=settings, content="steam_123,UID123"
+        )
+
+        report = manager.apply_server_bans(["steam_123", "steam_456"])
+
+        assert report.ok is True
+        assert report.added == ["steam_456"]
+        assert path.read_text() == "steam_123,UID123\nsteam_456\n"
+
+    @pytest.mark.parametrize("action", ["ban", "unban"])
+    def test_client_exception_returns_false_without_touching_file(
+        self, tmp_path, action, settings
+    ):
+        class FailingClient:
+            def ban_player(self, player):
+                raise RuntimeError("boom")
+
+            def unban_player(self, player):
+                raise RuntimeError("boom")
+
+        manager, path = self.managed(tmp_path, FailingClient(), settings)
+
+        assert getattr(manager, action)("steam_123") is False
+        assert path.read_text() == self.NATIVE

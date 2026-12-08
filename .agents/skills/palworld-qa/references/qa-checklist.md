@@ -92,7 +92,7 @@ Run these every QA pass. Expected results are requirements, not observations.
 | E44 | Size rotation with compressed backups and caps | Set a small `logging.maxSize` (for example `1 KB`) with `logging.backupCount: 3`; generate volume with `LOG_LEVEL=DEBUG` and dashboard traffic | The active file stays near the cap; `.gz` backups appear in `<app-dir>/logs` and never exceed the configured count; logging continues after each rotation |
 | E45 | `LOG_LEVEL` controls file verbosity | Start with `LOG_LEVEL=DEBUG`, open the dashboard, start and stop the server, then repeat without it | Debug lines (events, REST, lifecycle) are in the file at DEBUG and absent by default; info and above appear in both |
 | E46 | Roster file is replaced whole | Run with players, stop the server, inspect `<app-dir>/data/` | `players.json` is complete valid JSON matching the last committed roster, with no temp file left beside it |
-| E47 | Sync Bans reports what it could not confirm | With a server whose REST API lists no bans, click Sync Bans | The dashboard reports the server's ban list is not readable and that nothing was synchronized; `banlist.txt` is unchanged; the log records the same reason |
+| E47 | Sync Bans stays hidden when unsupported and reports failure if invoked | With a server whose REST API lists no bans, inspect Server details on `/`, then post `action=syncBans` to `/action` through the page fetch path | No Sync Bans button is rendered on the dashboard; the `/action` response reports the server's ban list is not readable and that nothing was synchronized; `banlist.txt` is unchanged; the log records the same reason |
 
 ## Edge cases: web display options
 

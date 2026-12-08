@@ -398,6 +398,10 @@ class WebServer:
         return render_template(
             "index.html",
             controlServerThroughWeb=self._settings.controlServerThroughWeb,
+            canSyncBans=(
+                self._settings.controlServerThroughWeb
+                and bool(getattr(self.palworld_controller, "can_sync_bans", False))
+            ),
             showServerIPAddress=self._settings.showServerIPAddress,
             autoStopEnabled=self._settings.autoStop,
             data=current_server_info,

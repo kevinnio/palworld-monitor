@@ -61,6 +61,11 @@ class BanlistManager:
         self.bus = bus
         self._warn_if_unusable()
 
+    @property
+    def can_sync_bans(self) -> bool:
+        """Whether the configured REST client can report the server's ban list."""
+        return bool(getattr(self.client, "supports_ban_list", False))
+
     def _warn_if_unusable(self):
         """Log access problems when the player-tracking dashboard is enabled."""
         if not self._settings.useWebServer or not self._settings.enablePlayerTracking:
@@ -252,7 +257,7 @@ class BanlistManager:
         added = [steam_id for steam_id in server_ids if steam_id not in present]
         if added:
             if kept and not kept[-1].endswith("\n"):
-                kept.append("\n")
+                kept[-1] = f"{kept[-1]}\n"
             kept.extend(f"{steam_id}\n" for steam_id in added)
 
         return kept, added, removed
@@ -375,20 +380,20 @@ class BanlistManager:
                 lines = self._read_lines()
                 if any(self._steam_id(line) == steam_id for line in lines):
                     logging.debug(f"Steam ID {steam_id} is already banned")
-                else:
-                    banlist_dir = os.path.dirname(self.banlist_path)
-                    if banlist_dir:
-                        os.makedirs(banlist_dir, exist_ok=True)
-
-                    with open(self.banlist_path, "a", encoding="utf-8") as f:
-                        if lines and not lines[-1].endswith("\n"):
-                            f.write("\n")
-
-                        f.write(f"{steam_id}\n")
-                    logging.info(f"Successfully added ban for Steam ID: {steam_id}")
+                    return True
             except Exception:
                 logging.exception(f"Error adding ban for Steam ID {steam_id}")
                 return False
+
+            updated = list(lines)
+            if updated and not updated[-1].endswith("\n"):
+                updated[-1] = f"{updated[-1]}\n"
+            updated.append(f"{steam_id}\n")
+
+            if not self._write_verified(updated, restore=lines):
+                return False
+
+            logging.info(f"Successfully added ban for Steam ID: {steam_id}")
 
         self.bus.publish(Event.BAN_ADDED, {"steam_id": steam_id})
         return True
@@ -445,7 +450,13 @@ class BanlistManager:
             logging.error("No REST client configured, cannot ban a player")
             return False
 
-        if not self.client.ban_player({"steam_id": steam_id}):
+        try:
+            accepted = self.client.ban_player({"steam_id": steam_id})
+        except Exception:
+            logging.exception(f"Error banning Steam ID {steam_id} on the server")
+            return False
+
+        if not accepted:
             logging.error(f"Server refused the ban for Steam ID: {steam_id}")
             return False
 
@@ -469,7 +480,13 @@ class BanlistManager:
             logging.error("No REST client configured, cannot unban a player")
             return False
 
-        if not self.client.unban_player({"steam_id": steam_id}):
+        try:
+            accepted = self.client.unban_player({"steam_id": steam_id})
+        except Exception:
+            logging.exception(f"Error unbanning Steam ID {steam_id} on the server")
+            return False
+
+        if not accepted:
             logging.error(f"Server refused the unban for Steam ID: {steam_id}")
             return False
 
@@ -478,7 +495,7 @@ class BanlistManager:
             # PalServer's REST API reports no ban list, so the file cannot be
             # reconciled against the server. Drop only the player it just
             # unbanned, and say so: never rewrite the file from a guess.
-            logging.warning(
+            logging.info(
                 f"Unbanned Steam ID {steam_id}; the server's ban list is not "
                 "readable, so banlist.txt was not reconciled against it."
             )

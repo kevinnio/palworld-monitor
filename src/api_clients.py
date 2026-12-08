@@ -19,6 +19,8 @@ def _clean_str(value) -> str | None:
 class RestClient:
     """REST API client for communicating with PalWorld server."""
 
+    supports_ban_list = False
+
     def __init__(self, settings):
         self._settings = settings
         self.base_url = (
