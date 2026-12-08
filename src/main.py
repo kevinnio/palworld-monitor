@@ -29,6 +29,7 @@ from src.logging_setup import (
     configure_logging,
 )
 from src.web_server import WebServer
+from src.shutdown import install_signal_handlers
 from src.auto_start import AutoStartManager
 from src.update_check import start_update_check
 
@@ -229,6 +230,18 @@ def main():
     if settings.updateCheck:
         start_update_check()
 
+    run_app(palworld_controller, process_manager, bus)
+
+
+def run_app(palworld_controller: PalWorldController, process_manager, bus: EventBus):
+    """Keep the process alive for the app's lifetime, then release what was built.
+
+    The dashboard serves here when it is enabled; with it off, the app holds the
+    process open itself, since every worker thread is a daemon. Exiting — the
+    dashboard stopping, Ctrl+C, or `systemctl stop` — runs one close sequence:
+    the order `main()` has always used, releasing only the monitor's own
+    resources. The Palworld server is not among them: it outlives the monitor.
+    """
     auto_start_manager = None
     if settings.autoStart:
         auto_start_manager = AutoStartManager(palworld_controller, bus=bus)
@@ -238,6 +251,27 @@ def main():
             auto_start_manager.listen_palworld_access()
 
     web_server = None
+
+    def close_app():
+        """Release the app in the order it owns, leaving the game server alone.
+
+        Stop refreshing the dashboard, hand the game port back so a client
+        reaches the server directly, then stop the lifecycle workers, which waits
+        for a start or a stop already in flight. Stopping PalServer is the
+        server's own business: auto-stop does that while the monitor is running,
+        and a server left running after the monitor goes is the operator's
+        choice, not something a monitor exit decides.
+        """
+        if web_server is not None:
+            web_server.close()
+        if auto_start_manager is not None:
+            auto_start_manager.close()
+        palworld_controller.close()
+
+    # A signal, or the dashboard returning, runs that sequence — never both, and
+    # never twice.
+    close_app_once = install_signal_handlers(close_app)
+
     try:
         if settings.useWebServer:
             print_web_link(settings.webServerPort)
@@ -246,11 +280,7 @@ def main():
         else:
             wait_for_shutdown()
     finally:
-        if web_server is not None:
-            web_server.close()
-        if auto_start_manager is not None:
-            auto_start_manager.close()
-        palworld_controller.close()
+        close_app_once()
 
 
 def wait_for_shutdown():
@@ -258,8 +288,9 @@ def wait_for_shutdown():
 
     The lifecycle, detection and auto-start threads are daemons, so returning
     from `main()` would end the monitor and with it auto-start/auto-stop.
+    Ctrl+C, and `systemctl stop`, end it through the app's close sequence.
     """
-    logging.info("Web server disabled; monitoring headless. Press Ctrl+C to stop.")
+    logging.info("Web server disabled; monitoring headless. Ctrl+C to stop.")
     try:
         while True:
             time.sleep(1)
