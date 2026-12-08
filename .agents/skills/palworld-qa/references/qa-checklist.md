@@ -57,6 +57,7 @@ Run these every QA pass. Expected results are requirements, not observations.
 | E19 | Rejected and failed moderation | Submit an invalid ID through the page fetch path; cancel a confirmation; make the banlist unwritable | Invalid IDs get HTTP 400 before the API call; cancel sends nothing; storage failure shows inline feedback and keeps visible ban state |
 | E20 | Live PalServer moderation | With a real PalServer running and auto-stop disabled, ban then unban an agreed synthetic ID through the built app | REST returns 200; the native `Pal/Saved/SaveGames/banlist.txt` gains then loses only that ID; pre-existing bans and players are untouched; the server keeps running |
 | E24 | Player tracking disabled | Variant `playerTracking: false`; seed `banlist.txt` next to the dummy; start a dummy reporting players; open `/`; check `/banned`; ban one live ID through the page fetch path | `playerData=ok` but `players` stays empty and `playerCount` is 0 while the server reports players; the only rows are the seeded banlist IDs, shown by Steam ID with Unban; `data/players.json` holds no players; `/banned` lists the seed; the ban succeeds and the banlist gains the ID |
+| E50 | Ban follows the server, unban names the unreconciled file | With the server reachable, ban a tracked player, then unban it on a server that lists no bans; read `banlist.txt` and the log | The ban is written only after the REST call is accepted and the log names the Steam ID; the unban removes only that ID and logs that `banlist.txt` was not reconciled because the server's ban list isn't readable; a rejected REST call leaves the file untouched |
 
 ## Edge cases: web, auth, and telemetry
 
@@ -74,6 +75,31 @@ Run these every QA pass. Expected results are requirements, not observations.
 | E31 | Bug report links | Inspect Report a bug on login and under Server details; check the README and the issue template | Both app links target the repository's `bug_report.yml` form in a new tab and send only the monitor version when known; the README links to the same form without a version; the form makes diagnostics optional and warns that reports are public |
 | E32 | Confirmation modal, busy states, and feedback banners | Trigger Stop Server, Kick, Ban, and Unban; cancel once and confirm once | Styled `#confirmDialog` opens (no native `window.confirm`); Cancel/Escape sends no request; Confirm shows busy button state/spinner and tone-styled dismissible feedback banner (success auto-dismisses) |
 | E33 | Roster filtering, search, copy buttons, and game address | Filter by All/Online/Offline/Banned, search by name or Steam ID, copy a Steam ID and the Game address (when `showServerIP: true`) | Chips filter rows accurately; search filters by name or Steam ID; Game address shows the Palworld game port (not web port); copy buttons show temporary copied feedback |
+
+## Edge cases: shutdown, settings, logging, and stored files
+
+| ID | Scenario | Steps | Expected |
+|----|----------|-------|----------|
+| E35 | Monitor stops cleanly on a stop signal | Start with the dashboard open, then ask the OS to stop the process: Ctrl-Break (SIGBREAK) on Windows, `kill` or `systemctl stop` (SIGTERM) and Ctrl-C (SIGINT) on Linux; repeat with the dashboard disabled | The log names the received signal and stops the monitor; the close sequence runs once, web server first, then the auto-start listener, then the controller; the process exits 0 with no traceback and no thread left running; with the dashboard off the same sequence runs |
+| E36 | Game server outlives the monitor | Start the server, then stop the monitor with a signal while the state is RUNNING | The PalServer keeps running: its process and REST port stay open after the monitor exits and the monitor logs no stop command for it |
+| E37 | Second signal during shutdown is ignored | Send the stop signal again while the close sequence is running | Exactly one close sequence in the log; no second shutdown and no traceback; exit stays 0 |
+| E38 | Ignored settings key with a nearer spelling | Add `palserver.stopDelay` and a `palserver.pollingRat` typo to the temp `settings.yaml`; start the app and read the log | One `Ignoring settings key '<path>': its value is not used. Did you mean '<name>'?` warning per key naming the setting that is used; startup is not fatal; the values under `autoStop:` and `palserver.pollingRate` take effect |
+| E39 | Unknown key and unknown section | Add a key the schema does not name inside `palserver:` and a top-level section the app does not use; start the app | Each is reported as `its value is not used.` with no suggestion; startup continues and the dashboard works normally |
+| E40 | Settings the first-run wizard wrote | Run the wizard in a fresh app folder, then start the app on the file it wrote | No ignored-key warning for the keys the wizard writes, including `security.sessionSecretKey`; the app starts on those settings |
+| E41 | Older settings file left in `src/` | Keep a `settings.yaml` in `src/` with none in the app folder; start the app | It is read and a logged note names the file and where it belongs; its values apply |
+| E42 | App folder moved by flag | Start with `--app-dir <path>`, then with `PALWORLD_MONITOR_APP_DIR`, using a path containing a space and a non-ASCII character | The startup log's "App folder" line names the requested folder; `settings.yaml`, `logs/`, `data/`, pid files, and the session key stay inside it |
+| E43 | Log mirrors the console and appends across restarts | Run the app with the dashboard, stop it, start it again, and read `<app-dir>/logs/palworld-monitor.log` | The file contains the lines the console showed; the second run's startup lines follow the first run's shutdown line with nothing truncated |
+| E44 | Size rotation with compressed backups and caps | Set a small `logging.maxSize` (for example `1 KB`) with `logging.backupCount: 3`; generate volume with `LOG_LEVEL=DEBUG` and dashboard traffic | The active file stays near the cap; `.gz` backups appear in `<app-dir>/logs` and never exceed the configured count; logging continues after each rotation |
+| E45 | `LOG_LEVEL` controls file verbosity | Start with `LOG_LEVEL=DEBUG`, open the dashboard, start and stop the server, then repeat without it | Debug lines (events, REST, lifecycle) are in the file at DEBUG and absent by default; info and above appear in both |
+| E46 | Roster file is replaced whole | Run with players, stop the server, inspect `<app-dir>/data/` | `players.json` is complete valid JSON matching the last committed roster, with no temp file left beside it |
+| E47 | Sync Bans reports what it could not confirm | With a server whose REST API lists no bans, click Sync Bans | The dashboard reports the server's ban list is not readable and that nothing was synchronized; `banlist.txt` is unchanged; the log records the same reason |
+
+## Edge cases: web display options
+
+| ID | Scenario | Steps | Expected |
+|----|----------|-------|----------|
+| E48 | Game address hidden | Variant `web.showServerIP: false`; open the dashboard with the server running | Server details shows no game address and no copy control; the remaining rows render as before |
+| E49 | Roster after a restart with the server stopped | Run with players, stop the server, stop and start the monitor, open `/` | Players appear as offline with their last-seen time and no player is shown online; the server state is STOPPED and Start is offered |
 
 ## Required cleanup
 
@@ -116,6 +142,14 @@ not replace the visible results and manual actions in the scenarios above.
 | E29 | Unit telemetry generation/reset and API parsing; integration telemetry worker and server-detail rendering |
 | E30 | Unit exact-tag, commit-hash, packaged-version, and no-Git resolution |
 | E31 | Integration bug-report URL construction and version-only prefill |
+| E35–E37 | Integration `test/integration/test_graceful_shutdown.py`: a stop signal runs the close sequence once (from a signal and from the dashboard), the controller threads are joined, a running PalServer is left alone, the exit is 0, and a mid-shutdown signal is ignored |
+| E38–E40 | Unit `test/test_settings.py` for ignored-key warnings with and without suggestions and for defaults; `test/test_setup_wizard.py` for the keys the wizard writes |
+| E41–E42 | Unit `test/test_logging_setup.py` for app-folder resolution from source, from the exe, and by `--app-dir` and the environment, settings-file location including the `src/` fallback note |
+| E43–E45 | Unit `test/test_logging_setup.py` for append across restarts, size rotation with gzipped backups, count and age caps, and `LOG_LEVEL` |
+| E46 | Unit `test/test_player_manager.py` for a save leaving no temp file behind and a process stopped mid-write leaving the previous roster readable |
+| E47, E50 | Unit `test/test_banlist_manager.py` and integration `test/integration/test_ban_state.py` for an unreadable server ban list writing nothing and reporting it, server-first ban and unban, and an unverifiable write being restored |
+| E48 | Integration `test/integration/test_web_request.py` renders the game address only when the setting is on; the hidden layout is checked in the browser |
+| E49 | Unit and integration startup reconciliation of a persisted roster with `STOPPED`; the restarted dashboard is checked in the browser |
 
 Test locations and commands:
 
