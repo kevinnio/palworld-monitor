@@ -192,7 +192,7 @@ def main():
     settings.readSettings(settings_path)
 
     # Apply CLI flag overrides (after file, before validation)
-    apply_overrides(args)
+    apply_overrides(args, settings)
 
     # Logging settings are part of the config, so switch to them now that the
     # file and CLI overrides are known. Same values, same handlers: nothing to do.
@@ -211,16 +211,17 @@ def main():
     # Client selection
     from src.api_clients import RestClient
 
-    client = RestClient()
+    client = RestClient(settings)
 
     bus = EventBus()
-    process_manager = create_process_manager()
+    process_manager = create_process_manager(settings)
     palworld_controller = PalWorldController(
         client=client,
         process_manager=process_manager,
-        player_manager=PlayerManager(bus=bus),
-        banlist_manager=BanlistManager(bus=bus, client=client),
+        player_manager=PlayerManager(bus=bus, settings=settings),
+        banlist_manager=BanlistManager(bus=bus, settings=settings, client=client),
         bus=bus,
+        settings=settings,
         telemetry_enabled=settings.useWebServer,
     )
     palworld_controller.start()
@@ -244,7 +245,9 @@ def run_app(palworld_controller: PalWorldController, process_manager, bus: Event
     """
     auto_start_manager = None
     if settings.autoStart:
-        auto_start_manager = AutoStartManager(palworld_controller, bus=bus)
+        auto_start_manager = AutoStartManager(
+            palworld_controller, bus=bus, settings=settings
+        )
         # The supervisor reports STOPPED until its first scan; never bind the
         # game port while an undiscovered server may already hold it.
         if process_manager.find_process_identity("PalServer") is None:
@@ -275,7 +278,7 @@ def run_app(palworld_controller: PalWorldController, process_manager, bus: Event
     try:
         if settings.useWebServer:
             print_web_link(settings.webServerPort)
-            web_server = WebServer(palworld_controller, bus=bus)
+            web_server = WebServer(palworld_controller, bus=bus, settings=settings)
             web_server.run()
         else:
             wait_for_shutdown()

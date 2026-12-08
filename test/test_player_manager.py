@@ -17,9 +17,11 @@ class TestPlayerManager:
     """Test suite for PlayerManager class."""
 
     @pytest.fixture
-    def player_manager(self, tmp_path):
+    def player_manager(self, tmp_path, settings):
         """Create a PlayerManager that persists into a temporary directory."""
-        return PlayerManager(EventBus(), data_file=str(tmp_path / "players.json"))
+        return PlayerManager(
+            EventBus(), settings=settings, data_file=str(tmp_path / "players.json")
+        )
 
     def test_initialization(self, player_manager):
         """Test PlayerManager can track players after initialization."""
@@ -125,7 +127,7 @@ class TestPlayerManager:
         player_manager.mark_all_offline()
         assert player_manager.get_total_player_count() == 2
 
-    def test_save_and_load_player_data(self, player_manager):
+    def test_save_and_load_player_data(self, player_manager, settings):
         """Test saving and loading player data.
 
         A roster commit returns the state to persist; the caller asks for the
@@ -137,7 +139,9 @@ class TestPlayerManager:
         player_manager.write_player_data(payload)
 
         # Create new manager instance to test loading
-        new_manager = PlayerManager(EventBus(), data_file=player_manager.data_file)
+        new_manager = PlayerManager(
+            EventBus(), settings=settings, data_file=player_manager.data_file
+        )
 
         assert "111" in new_manager.players
         assert new_manager.players["111"]["name"] == "Player1"
@@ -166,9 +170,11 @@ class TestPlayerManager:
 
         assert second_seen > first_seen
 
-    def test_tracking_disabled_drops_the_roster(self, player_manager, monkeypatch):
+    def test_tracking_disabled_drops_the_roster(
+        self, player_manager, settings, monkeypatch
+    ):
         """features.playerTracking: false — a roster sample is not stored or persisted."""
-        monkeypatch.setattr("src.player_manager.settings.enablePlayerTracking", False)
+        monkeypatch.setattr(settings, "enablePlayerTracking", False)
 
         bus_events = []
         player_manager.bus.subscribe(
@@ -203,14 +209,14 @@ class TestPlayerManager:
         assert payload["111"]["currently_online"] is True
         assert player_manager.players["111"]["currently_online"] is False
 
-    def test_load_nonexistent_file(self, tmp_path):
+    def test_load_nonexistent_file(self, tmp_path, settings):
         """Test loading when data file doesn't exist."""
         manager = PlayerManager(
-            EventBus(), data_file=str(tmp_path / "nonexistent.json")
+            EventBus(), settings=settings, data_file=str(tmp_path / "nonexistent.json")
         )
         assert manager.players == {}
 
-    def test_migration_from_uid_to_steamid(self, tmp_path):
+    def test_migration_from_uid_to_steamid(self, tmp_path, settings):
         """A version-0 UID-keyed file is re-keyed by Steam ID and rewritten."""
         old_data = {
             "version": 0,
@@ -237,7 +243,7 @@ class TestPlayerManager:
         with open(data_file, "w") as f:
             json.dump(old_data, f)
 
-        manager = PlayerManager(EventBus(), data_file=data_file)
+        manager = PlayerManager(EventBus(), settings=settings, data_file=data_file)
 
         # Entries without a usable Steam ID cannot be addressed by the REST API.
         assert list(manager.players) == ["76561198000000001"]
@@ -249,7 +255,10 @@ class TestPlayerManager:
             saved = json.load(f)
         assert saved["version"] == 1
         assert list(saved["players"]) == ["76561198000000001"]
-        assert PlayerManager(EventBus(), data_file=data_file).players == manager.players
+        assert (
+            PlayerManager(EventBus(), settings=settings, data_file=data_file).players
+            == manager.players
+        )
 
 
 class TestPlayerDataIsReplacedWhole:
@@ -270,8 +279,10 @@ class TestPlayerDataIsReplacedWhole:
         return manager.update_players_from_server(rows)
 
     @pytest.fixture
-    def roster(self, tmp_path):
-        manager = PlayerManager(EventBus(), data_file=str(tmp_path / "players.json"))
+    def roster(self, tmp_path, settings):
+        manager = PlayerManager(
+            EventBus(), settings=settings, data_file=str(tmp_path / "players.json")
+        )
         return manager, tmp_path
 
     def test_a_saved_roster_leaves_no_temp_file_behind(self, roster):

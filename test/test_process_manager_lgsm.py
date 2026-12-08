@@ -16,8 +16,12 @@ from src.process_manager import LGSMProcessManager
 
 
 @pytest.fixture
-def manager():
-    m = LGSMProcessManager()
+def manager(
+    settings,
+):
+    m = LGSMProcessManager(
+        settings,
+    )
     # Keep the tests fast: real timeouts default to 30s+.
     m.STARTUP_TIMEOUT = 0.2
     m.STARTUP_POLL_INTERVAL = 0.01
@@ -142,7 +146,9 @@ class TestLGSMProcessManager:
         assert manager.terminate_process() is False
 
     @patch("src.process_manager.subprocess.run")
-    def test_terminate_process_falls_back_to_settings_exe_path(self, mock_run, manager):
+    def test_terminate_process_falls_back_to_settings_exe_path(
+        self, mock_run, manager, settings
+    ):
         """If the manager never launched the server itself in this process
         (e.g. monitor restarted and re-attached to an already-running LGSM
         server), it should still know how to stop it via settings."""
@@ -152,8 +158,9 @@ class TestLGSMProcessManager:
         manager._exe_path = None
         manager.identity_is_running = MagicMock(return_value=False)
 
-        with patch(
-            "src.process_manager.settings.palworldServerExePath",
+        with patch.object(
+            settings,
+            "palworldServerExePath",
             "/home/gameserver/pwserver/pwserver",
         ):
             result = manager.terminate_process(identity)
@@ -229,11 +236,13 @@ class TestProcessIdentityTracking:
         assert snapshot.found == replacement
         assert manager.tracked_identity == tracked
 
-    def test_loads_identity_from_pid_file(self, manager):
+    def test_loads_identity_from_pid_file(self, manager, settings):
         pid = os.getpid()
         manager._save_pid_to_file(pid)
 
-        reloaded = LGSMProcessManager()
+        reloaded = LGSMProcessManager(
+            settings,
+        )
 
         assert reloaded.tracked_identity is not None
         assert reloaded.tracked_identity.pid == pid

@@ -58,24 +58,35 @@ class FakeClient:
 
 
 @pytest.fixture
-def runtime_env(mock_settings, tmp_path, request):
-    mock_settings.pollingRate = 0.01
-    mock_settings.autoStop = False
+def runtime_env(settings, tmp_path, request):
+    settings.pollingRate = 0.01
+    settings.autoStop = False
     bus = EventBus()
     pm = FakeProcessManager()
     client = FakeClient()
-    players = PlayerManager(bus=bus, data_file=str(tmp_path / "players.json"))
-    bans = BanlistManager(bus=bus, banlist_path=str(tmp_path / "banlist.txt"))
+    players = PlayerManager(
+        settings=settings, bus=bus, data_file=str(tmp_path / "players.json")
+    )
+    bans = BanlistManager(
+        settings=settings, bus=bus, banlist_path=str(tmp_path / "banlist.txt")
+    )
     clock = FakeClock()
     telemetry_enabled = getattr(request, "param", False)
     supervisor = Supervisor(
-        pm, players, bans, bus, clock=clock, telemetry_enabled=telemetry_enabled
+        pm,
+        players,
+        bans,
+        bus,
+        settings=settings,
+        clock=clock,
+        telemetry_enabled=telemetry_enabled,
     )
     supervisor.poll_interval = 0
     runtime = LifecycleRuntime(
         supervisor,
         client,
         pm,
+        settings=settings,
         telemetry_enabled=telemetry_enabled,
         player_manager=players,
     )
@@ -231,7 +242,7 @@ class TestLifecycleRuntime:
         wait_until(lambda: supervisor.state == LifecycleState.STOPPED)
 
     def test_detection_confirms_delayed_lgsm_shutdown(
-        self, runtime_env, monkeypatch, tmp_path
+        self, runtime_env, monkeypatch, tmp_path, settings
     ):
         from src.process_manager import LGSMProcessManager
 
@@ -239,7 +250,9 @@ class TestLifecycleRuntime:
         monkeypatch.setattr(
             LGSMProcessManager, "pid_file_name", lambda _: str(tmp_path / "server.pid")
         )
-        manager = LGSMProcessManager()
+        manager = LGSMProcessManager(
+            settings,
+        )
         identity = ProcessIdentity(1001, 10.0)
         alive = {identity.pid}
         monkeypatch.setattr(manager, "_run_lgsm_command", lambda *_args: True)

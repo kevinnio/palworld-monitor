@@ -5,6 +5,7 @@ these tests run the real auto-start manager and record whether the app actually
 binds the game port.
 """
 
+import socket
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -15,6 +16,13 @@ import src.main as main_module
 from src.auto_start import AutoStartManager
 from src.events import EventBus
 from src.lifecycle.messages import LifecycleState
+
+
+def _free_port():
+    """A UDP port the host is not using, for a listener nothing competes for."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
 
 
 class RecordingAutoStart(AutoStartManager):
@@ -53,12 +61,17 @@ class FakeWebServer:
 
 
 @pytest.fixture
-def startup(mock_settings, tmp_path, monkeypatch):
+def startup(settings, tmp_path, monkeypatch):
     """`main()` with its I/O faked; returns the pieces it should wire."""
     settings_path = tmp_path / "settings.yaml"
     settings_path.write_text("", encoding="utf-8")
-    mock_settings.palworldServerPort = 0  # ephemeral: never fight a real server
-    mock_settings.webServerPort = 8213
+    # A port nobody is listening on, and an executable that exists: enough for
+    # `main()` to validate, and the listener never fights a real server.
+    settings.palworldServerPort = _free_port()
+    server_exe = tmp_path / "PalServer.exe"
+    server_exe.write_text("", encoding="utf-8")
+    settings.palworldServerExePath = str(server_exe)
+    settings.webServerPort = 8213
 
     fakes = SimpleNamespace(
         manager=MagicMock(),
@@ -79,9 +92,9 @@ def startup(mock_settings, tmp_path, monkeypatch):
         "parse_args",
         lambda: SimpleNamespace(appDir=None, logDir=None, settings=None),
     )
-    monkeypatch.setattr(main_module, "settings", mock_settings)
+    monkeypatch.setattr(main_module, "settings", settings)
     monkeypatch.setattr(main_module, "EventBus", lambda: fakes.bus)
-    monkeypatch.setattr(main_module, "apply_overrides", lambda args: None)
+    monkeypatch.setattr(main_module, "apply_overrides", lambda args, settings: None)
     monkeypatch.setattr(main_module, "enter_app_dir", lambda app_dir: None)
     monkeypatch.setattr(main_module, "configure_logging", lambda config: config)
     monkeypatch.setattr(
@@ -89,7 +102,9 @@ def startup(mock_settings, tmp_path, monkeypatch):
         "_determine_settings_path",
         lambda explicit, app_dir: (str(settings_path), None),
     )
-    monkeypatch.setattr(main_module, "create_process_manager", lambda: fakes.manager)
+    monkeypatch.setattr(
+        main_module, "create_process_manager", lambda settings: fakes.manager
+    )
     monkeypatch.setattr(
         main_module, "PalWorldController", lambda **kwargs: fakes.controller
     )
@@ -106,19 +121,17 @@ def startup(mock_settings, tmp_path, monkeypatch):
 
 
 class TestAutoStartFlag:
-    def test_disabled_never_listens_on_the_game_port(self, startup, mock_settings):
+    def test_disabled_never_listens_on_the_game_port(self, startup, settings):
         """features.autoStart: false — no listener, so a connect attempt starts nothing."""
-        mock_settings.autoStart = False
+        settings.autoStart = False
 
         main_module.main()
 
         assert RecordingAutoStart.instances == []
         startup.manager.find_process_identity.assert_not_called()
 
-    def test_enabled_listens_when_no_server_process_exists(
-        self, startup, mock_settings
-    ):
-        mock_settings.autoStart = True
+    def test_enabled_listens_when_no_server_process_exists(self, startup, settings):
+        settings.autoStart = True
 
         main_module.main()
 
@@ -129,11 +142,9 @@ class TestAutoStartFlag:
         assert manager.sock is None
         assert manager.listen_thread is None
 
-    def test_enabled_does_not_bind_over_an_undiscovered_server(
-        self, startup, mock_settings
-    ):
+    def test_enabled_does_not_bind_over_an_undiscovered_server(self, startup, settings):
         """A server main() cannot see yet owns the port; do not fight it."""
-        mock_settings.autoStart = True
+        settings.autoStart = True
         startup.manager.find_process_identity.return_value = MagicMock()
 
         main_module.main()
@@ -144,10 +155,10 @@ class TestAutoStartFlag:
 
 class TestWebFlag:
     def test_disabled_starts_no_web_server_and_keeps_monitoring(
-        self, startup, mock_settings, monkeypatch
+        self, startup, settings, monkeypatch
     ):
         """web.enabled: false — no dashboard, but the process must not exit."""
-        mock_settings.useWebServer = False
+        settings.useWebServer = False
         sleeps = []
 
         def stop_after_a_few_ticks(seconds):
@@ -164,8 +175,8 @@ class TestWebFlag:
         assert RecordingAutoStart.instances[0].listen_thread is None
         startup.controller.close.assert_called_once()
 
-    def test_enabled_serves_the_dashboard(self, startup, mock_settings):
-        mock_settings.useWebServer = True
+    def test_enabled_serves_the_dashboard(self, startup, settings):
+        settings.useWebServer = True
 
         main_module.main()
 
@@ -175,17 +186,17 @@ class TestWebFlag:
 
 
 class TestUpdateCheckFlag:
-    def test_enabled_calls_the_check_once(self, startup, mock_settings):
+    def test_enabled_calls_the_check_once(self, startup, settings):
         """features.updateCheck: true — one release check, off the startup path."""
-        mock_settings.updateCheck = True
+        settings.updateCheck = True
 
         main_module.main()
 
         startup.update_check.assert_called_once()
 
-    def test_disabled_never_calls_the_check(self, startup, mock_settings):
+    def test_disabled_never_calls_the_check(self, startup, settings):
         """features.updateCheck: false — no release check at boot."""
-        mock_settings.updateCheck = False
+        settings.updateCheck = False
 
         main_module.main()
 

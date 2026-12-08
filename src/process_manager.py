@@ -23,7 +23,6 @@ from typing import Optional
 import psutil
 
 from src.lifecycle.messages import ProcessIdentity, ProcessSnapshot
-from src.settings import settings
 
 
 def _terminate_and_wait(processes, timeout) -> list:
@@ -58,7 +57,8 @@ def _matches_target(info, target) -> bool:
 
 
 class OSProcessManager:
-    def __init__(self):
+    def __init__(self, settings):
+        self._settings = settings
         self._lock = threading.Lock()
         self._identity: Optional[ProcessIdentity] = None
         self._load_identity_from_file()
@@ -303,9 +303,9 @@ class LGSMProcessManager(OSProcessManager):
     STARTUP_POLL_INTERVAL = 1
     LGSM_COMMAND_TIMEOUT = 120
 
-    def __init__(self):
+    def __init__(self, settings):
         self._exe_path = None
-        super().__init__()
+        super().__init__(settings)
 
     def pid_file_name(self):
         return "palworld_server.lgsm.pid"
@@ -359,7 +359,7 @@ class LGSMProcessManager(OSProcessManager):
     ) -> Optional[bool]:
         with self._lock:
             current = self._identity
-            exe_path = self._exe_path or settings.palworldServerExePath
+            exe_path = self._exe_path or self._settings.palworldServerExePath
         if current is None:
             return False
         if expected is not None and not current.matches(expected):
@@ -387,10 +387,10 @@ class LGSMProcessManager(OSProcessManager):
         return None
 
 
-def create_process_manager() -> OSProcessManager:
+def create_process_manager(settings) -> OSProcessManager:
     """Composition helper: pick the backend for this host."""
     if platform.system().lower() == "linux":
         if getattr(settings, "useLGSM", False):
-            return LGSMProcessManager()
-        return LinuxProcessManager()
-    return WindowsProcessManager()
+            return LGSMProcessManager(settings)
+        return LinuxProcessManager(settings)
+    return WindowsProcessManager(settings)

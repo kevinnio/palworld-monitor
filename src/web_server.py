@@ -31,7 +31,6 @@ from flask_wtf.csrf import CSRFProtect
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from datetime import timedelta
-from src.settings import settings
 from src.palworld_control import PalWorldController
 from src.events import EventBus, Event
 from src.auth import User, LoginAttemptTracker
@@ -62,13 +61,16 @@ class WebServer:
         self,
         palworld_controller: PalWorldController,
         bus: EventBus,
+        settings,
     ):
         """Initialize the web server with a PalWorld controller instance.
 
         Args:
             palworld_controller: Instance of PalWorldController to handle server operations
             bus: Notification bus carrying committed lifecycle/roster state
+            settings: The application settings instance this app runs with.
         """
+        self._settings = settings
         self.palworld_controller = palworld_controller
         self.bus = bus
 
@@ -88,9 +90,9 @@ class WebServer:
         self._subscribed = False
 
         # Configure session
-        self.app.secret_key = settings.sessionSecretKey
+        self.app.secret_key = self._settings.sessionSecretKey
         self.app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(
-            seconds=settings.sessionTimeout
+            seconds=self._settings.sessionTimeout
         )
 
         # Initialize CSRF protection
@@ -104,9 +106,9 @@ class WebServer:
             key_func=get_remote_address,
             storage_uri="memory://",
             default_limits=[
-                f"{settings.rateLimitRequests} per {settings.rateLimitWindow} seconds"
+                f"{self._settings.rateLimitRequests} per {self._settings.rateLimitWindow} seconds"
             ],
-            enabled=settings.rateLimitEnabled,
+            enabled=self._settings.rateLimitEnabled,
         )
 
         # Initialize Flask-login
@@ -117,14 +119,14 @@ class WebServer:
 
         # Initialize login attempt tracker
         self.login_tracker = LoginAttemptTracker(
-            max_attempts=settings.maxLoginAttempts,
-            lockout_duration=settings.lockoutDuration,
+            max_attempts=self._settings.maxLoginAttempts,
+            lockout_duration=self._settings.lockoutDuration,
         )
 
         # Register user loader
         @self.login_manager.user_loader
         def load_user(user_id):
-            if user_id == settings.webUsername:
+            if user_id == self._settings.webUsername:
                 return User(user_id)
             return None
 
@@ -194,7 +196,7 @@ class WebServer:
     def _payload(self, snapshot: dict) -> dict:
         return {
             "data": dict(snapshot),
-            "autoStopDelay": round(settings.autoStopDelay),
+            "autoStopDelay": round(self._settings.autoStopDelay),
         }
 
     def _register_routes(self):
@@ -326,7 +328,10 @@ class WebServer:
             password = request.form.get("password")
             remember = request.form.get("remember") == "on"
 
-            if username == settings.webUsername and password == settings.webPassword:
+            if (
+                username == self._settings.webUsername
+                and password == self._settings.webPassword
+            ):
                 user = User(username)
                 login_user(
                     user,
@@ -371,13 +376,13 @@ class WebServer:
         except OSError as e:
             logging.warning(f"Error while getting server IP: {e}")
             return "unknown"
-        return f"{lan_ip}:{settings.palworldServerPort}"
+        return f"{lan_ip}:{self._settings.palworldServerPort}"
 
     def _json_state(self, **extra):
         """Build a JSON response dict from one consistent committed snapshot."""
         return jsonify(
             data=self._refresh_snapshot(),
-            autoStopDelay=round(settings.autoStopDelay),
+            autoStopDelay=round(self._settings.autoStopDelay),
             **extra,
         )
 
@@ -385,18 +390,18 @@ class WebServer:
         """Handle the main page route."""
         snapshot = self._refresh_snapshot()
         current_server_info = dict(snapshot)
-        if settings.showServerIPAddress:
+        if self._settings.showServerIPAddress:
             current_server_info["IPAddress"] = self._get_server_ip()
         else:
             current_server_info["IPAddress"] = "Unknown"
 
         return render_template(
             "index.html",
-            controlServerThroughWeb=settings.controlServerThroughWeb,
-            showServerIPAddress=settings.showServerIPAddress,
-            autoStopEnabled=settings.autoStop,
+            controlServerThroughWeb=self._settings.controlServerThroughWeb,
+            showServerIPAddress=self._settings.showServerIPAddress,
+            autoStopEnabled=self._settings.autoStop,
             data=current_server_info,
-            autoStopDelay=round(settings.autoStopDelay),
+            autoStopDelay=round(self._settings.autoStopDelay),
             current_user=current_user,
         )
 
@@ -493,6 +498,6 @@ class WebServer:
     def run(self):
         """Start the web server.  Blocks the calling thread."""
         logging.info(
-            f"Web server start - listening on 0.0.0.0:{settings.webServerPort}"
+            f"Web server start - listening on 0.0.0.0:{self._settings.webServerPort}"
         )
-        self.app.run(host="0.0.0.0", port=settings.webServerPort, debug=False)
+        self.app.run(host="0.0.0.0", port=self._settings.webServerPort, debug=False)

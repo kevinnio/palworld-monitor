@@ -29,7 +29,6 @@ from src.lifecycle.messages import (
     TelemetrySample,
 )
 from src.lifecycle.supervisor import Supervisor
-from src.settings import settings
 
 _SHUTDOWN = object()
 _WORKER_JOIN_TIMEOUT = 5
@@ -45,10 +44,12 @@ class LifecycleRuntime:
         supervisor: Supervisor,
         client,
         process_manager,
+        settings,
         *,
         telemetry_enabled=False,
         player_manager=None,
     ):
+        self._settings = settings
         self.supervisor = supervisor
         self.client = client
         self.process_manager = process_manager
@@ -245,7 +246,7 @@ class LifecycleRuntime:
                 self._observations.put(ProcessObservation(generation, snapshot))
             except Exception:
                 logging.exception("Process detection failed")
-            self._closing.wait(settings.pollingRate)
+            self._closing.wait(self._settings.pollingRate)
 
     def _poll_worker(self):
         while not self._closing.is_set():
@@ -288,7 +289,8 @@ class LifecycleRuntime:
     def _run_launch(self, request: LaunchRequest):
         try:
             identity = self.process_manager.launch_process(
-                settings.palworldServerExePath, settings.palworldExeArguments
+                self._settings.palworldServerExePath,
+                self._settings.palworldExeArguments,
             )
         except Exception:
             logging.exception("Server launch failed")

@@ -7,7 +7,6 @@ import threading
 import tempfile
 import getpass
 from uuid import uuid4
-from src.settings import settings
 from src.events import EventBus, Event
 
 
@@ -45,15 +44,17 @@ class BanlistManager:
     the list the dashboard shows come from one place.
     """
 
-    def __init__(self, bus: EventBus, banlist_path=None, client=None):
+    def __init__(self, bus: EventBus, settings, banlist_path=None, client=None):
         """Initialize the banlist manager.
 
         Args:
             bus: Notification bus for BAN_ADDED/BAN_REMOVED.
+            settings: The application settings instance this app runs with.
             banlist_path: Optional path to banlist.txt. If None, will try to auto-detect.
             client: Optional REST client for the server side of ban and unban.
                 Ban mutations that need it report a failure without it.
         """
+        self._settings = settings
         self.banlist_path = banlist_path or self._detect_banlist_path()
         self.client = client
         self._lock = threading.RLock()
@@ -62,7 +63,7 @@ class BanlistManager:
 
     def _warn_if_unusable(self):
         """Log access problems when the player-tracking dashboard is enabled."""
-        if not settings.useWebServer or not settings.enablePlayerTracking:
+        if not self._settings.useWebServer or not self._settings.enablePlayerTracking:
             return
         for warning in self.access_warnings():
             logging.warning(warning)
@@ -74,7 +75,7 @@ class BanlistManager:
             str or None: Path to banlist.txt or None if not found
         """
         try:
-            server_exe_path = settings.palworldServerExePath
+            server_exe_path = self._settings.palworldServerExePath
             if not server_exe_path:
                 return None
             server_dir = os.path.dirname(os.path.abspath(server_exe_path))

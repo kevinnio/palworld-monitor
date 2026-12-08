@@ -3,8 +3,6 @@
 import argparse
 import logging
 
-from src.settings import settings as _settings
-
 _sensitive = {"webPassword", "palworldServerAdminPassword", "sessionSecretKey"}
 
 
@@ -122,16 +120,13 @@ def parse_args(argv=None):
     return build_parser().parse_args(argv)
 
 
-def apply_overrides(args, settings=None):
+def apply_overrides(args, settings):
     """Apply non-None CLI args as settings overrides.
 
     `settings` and `appDir` are where the app finds its files, not settings
-    values, so they are not applied. *settings* defaults to the global settings
-    singleton.
+    values, so they are not applied. *settings* is the instance the composition
+    root holds, so the overrides land on the one every component reads.
     """
-    if settings is None:
-        settings = _settings
-
     for key, value in vars(args).items():
         if value is not None and key not in ("settings", "appDir"):
             settings[key] = value

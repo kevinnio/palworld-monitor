@@ -137,7 +137,9 @@ class FakeClient:
 
 
 class Harness:
-    def __init__(self, bus, client, process_manager, players, bans, clock, controller):
+    def __init__(
+        self, bus, client, process_manager, players, bans, clock, controller, settings
+    ):
         self.bus = bus
         self.client = client
         self.pm = process_manager
@@ -145,6 +147,7 @@ class Harness:
         self.bans = bans
         self.clock = clock
         self.controller = controller
+        self.settings = settings
         self.events = []
         bus.subscribe(
             Event.SERVER_STARTED,
@@ -190,19 +193,24 @@ CONTROLLER_THREAD_NAMES = {
 
 
 @pytest.fixture
-def harness(mock_settings, tmp_path):
-    mock_settings.pollingRate = 0.01
-    mock_settings.autoStop = False
-    mock_settings.autoStopDelay = 60
-    mock_settings.enablePlayerTracking = True
+def harness(settings, tmp_path):
+    settings.pollingRate = 0.01
+    settings.autoStop = False
+    settings.autoStopDelay = 60
+    settings.enablePlayerTracking = True
 
     bus = EventBus()
     client = FakeClient()
     process_manager = FakeProcessManager()
-    players = PlayerManager(bus=bus, data_file=str(tmp_path / "players.json"))
-    bans = BanlistManager(banlist_path=str(tmp_path / "banlist.txt"), bus=bus)
+    players = PlayerManager(
+        settings=settings, bus=bus, data_file=str(tmp_path / "players.json")
+    )
+    bans = BanlistManager(
+        settings=settings, banlist_path=str(tmp_path / "banlist.txt"), bus=bus
+    )
     clock = FakeClock()
     controller = PalWorldController(
+        settings=settings,
         client=client,
         process_manager=process_manager,
         player_manager=players,
@@ -214,7 +222,9 @@ def harness(mock_settings, tmp_path):
     controller._supervisor.server_stopping_cooldown = 0
     controller._supervisor.poll_interval = 0
 
-    h = Harness(bus, client, process_manager, players, bans, clock, controller)
+    h = Harness(
+        bus, client, process_manager, players, bans, clock, controller, settings
+    )
     yield h
     h.close()
 
@@ -300,9 +310,7 @@ class TestPalWorldController:
     def test_blocked_rest_at_deadline_does_not_stop_on_an_old_empty_sample(
         self, harness
     ):
-        from src.lifecycle.supervisor import settings as controller_settings
-
-        controller_settings.autoStop = True
+        harness.settings.autoStop = True
         harness.client.players = []
         harness.start_with_process()
         wait_until(lambda: harness.controller.get_snapshot()["playerData"] == "ok")
@@ -317,7 +325,7 @@ class TestPalWorldController:
         harness.client.entered.clear()
         harness.client.block = threading.Event()
         wait_until(lambda: harness.client.entered.is_set())
-        harness.clock.advance(controller_settings.autoStopDelay + 1)
+        harness.clock.advance(harness.settings.autoStopDelay + 1)
         time.sleep(0.1)
         assert harness.controller.state == LifecycleState.RUNNING
 
@@ -334,9 +342,7 @@ class TestPalWorldController:
         assert harness.controller.state == LifecycleState.RUNNING
 
     def test_auto_stop_waits_for_a_fresh_empty_sample_to_confirm(self, harness):
-        from src.lifecycle.supervisor import settings as controller_settings
-
-        controller_settings.autoStop = True
+        harness.settings.autoStop = True
         harness.client.players = []
         harness.start_with_process()
         wait_until(lambda: harness.controller.get_snapshot()["playerData"] == "ok")
@@ -348,7 +354,7 @@ class TestPalWorldController:
         harness.client.entered.clear()
         harness.client.block = threading.Event()
         wait_until(lambda: harness.client.entered.is_set())
-        harness.clock.advance(controller_settings.autoStopDelay + 1)
+        harness.clock.advance(harness.settings.autoStopDelay + 1)
         time.sleep(0.1)
         assert harness.controller.state == LifecycleState.RUNNING
 
@@ -583,9 +589,7 @@ class TestPalWorldController:
         wait_until(lambda: harness.controller.get_snapshot()["playerData"] == "ok")
 
         # Enable auto-stop after the server is up and the roster is known.
-        from src.lifecycle.supervisor import settings as controller_settings
-
-        controller_settings.autoStop = True
+        harness.settings.autoStop = True
 
         player_left_events = []
         harness.bus.subscribe(
@@ -619,9 +623,7 @@ class TestPalWorldController:
         wait_until(lambda: harness.controller.state == LifecycleState.STOPPED)
 
     def test_old_auto_stop_deadline_cannot_stop_a_restarted_generation(self, harness):
-        from src.lifecycle.supervisor import settings as controller_settings
-
-        controller_settings.autoStop = True
+        harness.settings.autoStop = True
         harness.client.players = []
         harness.start_with_process(ProcessIdentity(1001, 10.0))
         wait_until(lambda: harness.controller.get_snapshot()["playerData"] == "ok")
@@ -709,11 +711,14 @@ class TestPalWorldController:
         assert harness.pm.closed is True
 
 
-def _moderation_controller():
+def _moderation_controller(
+    settings,
+):
     """A real facade whose REST client and banlist are fakes."""
     client = MagicMock()
     banlist = MagicMock()
     controller = PalWorldController(
+        settings=settings,
         client=client,
         process_manager=MagicMock(),
         player_manager=MagicMock(),
@@ -727,9 +732,11 @@ def _moderation_controller():
     "action,owner,outcome",
     [("ban_player", "ban", True), ("unban_player", "unban", False)],
 )
-def test_moderation_is_owned_by_the_ban_manager(action, owner, outcome):
+def test_moderation_is_owned_by_the_ban_manager(action, owner, outcome, settings):
     """The facade hands the whole ban operation to its owner, REST included."""
-    controller, client, banlist = _moderation_controller()
+    controller, client, banlist = _moderation_controller(
+        settings,
+    )
     getattr(banlist, owner).return_value = outcome
 
     assert getattr(controller, action)("steam_123") is outcome
@@ -738,8 +745,12 @@ def test_moderation_is_owned_by_the_ban_manager(action, owner, outcome):
     assert client.unban_player.call_count == 0
 
 
-def test_sync_bans_is_owned_by_the_ban_manager():
-    controller, client, banlist = _moderation_controller()
+def test_sync_bans_is_owned_by_the_ban_manager(
+    settings,
+):
+    controller, client, banlist = _moderation_controller(
+        settings,
+    )
     report = object()
     banlist.sync_with_server.return_value = report
 
@@ -748,28 +759,26 @@ def test_sync_bans_is_owned_by_the_ban_manager():
 
 
 def settings_auto_stop_delay(harness):
-    from src.lifecycle.supervisor import settings as controller_settings
-
-    return controller_settings.autoStopDelay
+    return harness.settings.autoStopDelay
 
 
-def _dummy_process_manager(pid_file):
+def _dummy_process_manager(pid_file, settings):
     from src.process_manager import OSProcessManager
 
     class DummyManager(OSProcessManager):
         def pid_file_name(self):
             return str(pid_file)
 
-    return DummyManager()
+    return DummyManager(settings)
 
 
-def test_no_such_process_during_terminate_converges_to_down(tmp_path):
+def test_no_such_process_during_terminate_converges_to_down(settings, tmp_path):
     """A stop whose process is already gone is still a confirmed DOWN."""
     from unittest.mock import patch
 
     import psutil
 
-    manager = _dummy_process_manager(tmp_path / "dummy.pid")
+    manager = _dummy_process_manager(tmp_path / "dummy.pid", settings)
     identity = ProcessIdentity(4242, 10.0)
     manager.set_known_identity(identity)
 
@@ -782,8 +791,10 @@ def test_no_such_process_during_terminate_converges_to_down(tmp_path):
     assert manager.tracked_identity is None
 
 
-def test_expected_identity_compare_and_clear_never_clears_a_replacement(tmp_path):
-    manager = _dummy_process_manager(tmp_path / "dummy.pid")
+def test_expected_identity_compare_and_clear_never_clears_a_replacement(
+    settings, tmp_path
+):
+    manager = _dummy_process_manager(tmp_path / "dummy.pid", settings)
     original = ProcessIdentity(111, 1.0)
     replacement = ProcessIdentity(222, 2.0)
 

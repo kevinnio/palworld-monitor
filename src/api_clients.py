@@ -6,8 +6,6 @@ import logging
 import requests
 from requests.auth import HTTPBasicAuth
 
-from src.settings import settings
-
 
 def _extract_steam_id(player):
     """Extract Steam ID from a dict or raw string."""
@@ -21,12 +19,14 @@ def _clean_str(value) -> str | None:
 class RestClient:
     """REST API client for communicating with PalWorld server."""
 
-    def __init__(self):
+    def __init__(self, settings):
+        self._settings = settings
         self.base_url = (
-            f"http://{settings.palworldServerHost}:{settings.palworldRESTPort}/v1/api"
+            f"http://{self._settings.palworldServerHost}"
+            f":{self._settings.palworldRESTPort}/v1/api"
         )
         self.headers = {"Content-Type": "application/json"}
-        self.auth = HTTPBasicAuth("admin", settings.palworldServerAdminPassword)
+        self.auth = HTTPBasicAuth("admin", self._settings.palworldServerAdminPassword)
 
     def _make_get_request(self, endpoint, *, timeout=10):
         try:

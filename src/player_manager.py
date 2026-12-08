@@ -1,5 +1,4 @@
 from typing import List, Dict, Any, Optional
-from src.settings import settings
 import contextlib
 import copy
 import json
@@ -16,7 +15,8 @@ logger = logging.getLogger(__name__)
 class PlayerManager:
     """Manages player data including online and offline players with timestamps."""
 
-    def __init__(self, bus: EventBus, data_file: Optional[str] = None):
+    def __init__(self, bus: EventBus, settings, data_file: Optional[str] = None):
+        self._settings = settings
         self.players = {}  # Single dict: {steam_id: player_data}
         self.data_file = data_file or os.path.join("data", "players.json")
         self.version = 1
@@ -136,7 +136,7 @@ class PlayerManager:
         Returns the committed roster to persist. No file I/O: the caller
         defers the write to its worker.
         """
-        if not settings.enablePlayerTracking:
+        if not self._settings.enablePlayerTracking:
             with self._lock:
                 self.players = {}
             return {}
@@ -177,7 +177,7 @@ class PlayerManager:
         dashboard can still show who was online. Returns the committed roster
         to persist; no file I/O.
         """
-        if not settings.enablePlayerTracking:
+        if not self._settings.enablePlayerTracking:
             with self._lock:
                 self.players = {}
             return {}

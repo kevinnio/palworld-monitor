@@ -40,9 +40,9 @@ def backend(request):
 
 
 @pytest.fixture
-def manager(backend, tmp_path, monkeypatch):
+def manager(backend, settings, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    return backend[0]()
+    return backend[0](settings)
 
 
 @pytest.fixture
@@ -98,9 +98,9 @@ def test_terminate_process_with_no_pid(manager):
     assert manager.terminate_process() is False
 
 
-def test_pid_file_persistence(manager, running_server, backend):
+def test_pid_file_persistence(manager, settings, running_server, backend):
     assert Path(manager.pid_file_name()).read_text() == str(running_server.pid)
-    reloaded = backend[0]()
+    reloaded = backend[0](settings)
     assert reloaded.tracked_identity == running_server
 
     assert reloaded.terminate_process(running_server) is True

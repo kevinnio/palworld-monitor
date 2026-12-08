@@ -24,9 +24,14 @@ pytestmark = [
 
 
 @pytest.fixture
-def lgsm(tmp_path, monkeypatch, mock_settings, test_sleep_script):
+def lgsm(tmp_path, monkeypatch, settings, test_sleep_script):
     # Never adopt or stop a server belonging to somebody running tests locally.
-    if LGSMProcessManager().find_process_identity("PalServer") is not None:
+    if (
+        LGSMProcessManager(
+            settings,
+        ).find_process_identity("PalServer")
+        is not None
+    ):
         pytest.skip("An existing PalServer process is running")
 
     with socket.socket() as probe:
@@ -46,13 +51,15 @@ def lgsm(tmp_path, monkeypatch, mock_settings, test_sleep_script):
 
     # Keep monitor PID/data files separate from the script's working directory.
     monkeypatch.chdir(tmp_path)
-    mock_settings.useLGSM = True
-    mock_settings.palworldServerExePath = str(script)
-    mock_settings.palworldExeArguments = ""
-    mock_settings.palworldServerAdminPassword = "palworld123"
-    mock_settings.pollingRate = 0.05
-    mock_settings.autoStop = False
-    manager = create_process_manager()
+    settings.useLGSM = True
+    settings.palworldServerExePath = str(script)
+    settings.palworldExeArguments = ""
+    settings.palworldServerAdminPassword = "palworld123"
+    settings.pollingRate = 0.05
+    settings.autoStop = False
+    manager = create_process_manager(
+        settings,
+    )
     assert isinstance(manager, LGSMProcessManager)
     manager.STARTUP_TIMEOUT = 5
     manager.STARTUP_POLL_INTERVAL = 0.01
@@ -77,14 +84,25 @@ def lgsm(tmp_path, monkeypatch, mock_settings, test_sleep_script):
 def make_runtime(lgsm, tmp_path):
     runtimes = []
 
-    def make(manager):
+    def make(manager, settings):
         bus = EventBus()
-        players = PlayerManager(bus=bus, data_file=str(tmp_path / "players.json"))
-        bans = BanlistManager(bus=bus, banlist_path=str(tmp_path / "banlist.txt"))
-        supervisor = Supervisor(manager, players, bans, bus)
+        players = PlayerManager(
+            settings=settings, bus=bus, data_file=str(tmp_path / "players.json")
+        )
+        bans = BanlistManager(
+            settings=settings, bus=bus, banlist_path=str(tmp_path / "banlist.txt")
+        )
+        supervisor = Supervisor(manager, players, bans, bus, settings)
         supervisor.server_starting_cooldown = 0
         supervisor.server_stopping_cooldown = 0
-        runtime = LifecycleRuntime(supervisor, RestClient(), manager)
+        runtime = LifecycleRuntime(
+            supervisor,
+            RestClient(
+                settings,
+            ),
+            manager,
+            settings,
+        )
         runtimes.append(runtime)
         runtime.start()
         return runtime, supervisor
@@ -123,7 +141,7 @@ def test_start_delayed_stop_and_pid_cleanup(lgsm, make_runtime):
     assert (install / "commands").read_text().splitlines() == ["start", "stop"]
 
 
-def test_restart_adopts_process_and_stops_via_settings(lgsm, make_runtime):
+def test_restart_adopts_process_and_stops_via_settings(lgsm, make_runtime, settings):
     install, manager = lgsm
     runtime, supervisor = make_runtime(manager)
     assert runtime.submit_command(StartCommand())
@@ -132,7 +150,9 @@ def test_restart_adopts_process_and_stops_via_settings(lgsm, make_runtime):
     runtime.close()
     assert manager.identity_is_running(identity)
 
-    reloaded = create_process_manager()
+    reloaded = create_process_manager(
+        settings,
+    )
     assert reloaded.tracked_identity == identity
     runtime, supervisor = make_runtime(reloaded)
     wait_until(lambda: supervisor.state == LifecycleState.RUNNING)
