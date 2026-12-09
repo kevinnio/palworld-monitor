@@ -5,7 +5,7 @@ import contextlib
 import logging
 import os
 import sys
-import time
+import threading
 from dataclasses import dataclass
 
 from src.cli import parse_args, apply_overrides
@@ -211,6 +211,7 @@ def main():
         logging.error(e)
         logging.error("Please fix the settings and try with valid configuration.")
         sys.exit(1)
+    print("Settings loaded successfully.")
 
     # Client selection
     from src.api_clients import RestClient
@@ -246,11 +247,15 @@ def run_app(
 ):
     """Keep the process alive for the app's lifetime, then release what was built.
 
-    The dashboard serves here when it is enabled; with it off, the app holds the
-    process open itself, since every worker thread is a daemon. Exiting — the
-    dashboard stopping, Ctrl+C, or `systemctl stop` — runs one close sequence:
-    the order `main()` has always used, releasing only the monitor's own
-    resources. The Palworld server is not among them: it outlives the monitor.
+    The dashboard serves on its own thread when it is enabled; with it off, the
+    app holds the process open itself, since every worker thread is a daemon.
+    Either way the main thread waits here until a stop is asked for: a stop
+    signal sets the event, and the dashboard's own thread ending ends the wait.
+    A stop signal never raises out of this function — see `src/shutdown.py` for
+    why — so the one close sequence below runs from `finally` in normal
+    execution context, in the order `main()` has always used. It releases only
+    the monitor's own resources. The Palworld server is not among them: it
+    outlives the monitor.
     """
     auto_start_manager = None
     if settings.autoStart.enabled:
@@ -263,6 +268,7 @@ def run_app(
             auto_start_manager.listen_palworld_access()
 
     web_server = None
+    stop_requested = threading.Event()
 
     def close_app():
         """Release the app in the order it owns, leaving the game server alone.
@@ -280,22 +286,32 @@ def run_app(
             auto_start_manager.close()
         palworld_controller.close()
 
-    # A signal, or the dashboard returning, runs that sequence — never both, and
-    # never twice.
-    close_app_once = install_signal_handlers(close_app)
+    # A signal, or the dashboard ending, releases the app — never both, and
+    # never twice. The handler only sets `stop_requested`, so a signal arriving
+    # before the wait below is entered is honoured by it, not lost.
+    close_app_once = install_signal_handlers(stop_requested.set, close_app)
 
     try:
         if settings.web.enabled:
             print_web_link(settings.web.port)
             web_server = WebServer(palworld_controller, bus=bus, settings=settings)
-            web_server.run()
+            web_server.start()
+            wait_until_closed(stop_requested, web_server)
         else:
-            wait_for_shutdown()
+            wait_for_shutdown(stop_requested)
     finally:
         close_app_once()
 
 
-def wait_for_shutdown():
+def wait_until_closed(stop_requested: threading.Event, web_server):
+    """Park until a stop is asked for or the dashboard stops serving."""
+    while not stop_requested.wait(0.5):
+        if not web_server.is_serving():
+            logging.error("The dashboard stopped serving; stopping the monitor.")
+            return
+
+
+def wait_for_shutdown(stop_requested: threading.Event):
     """Hold the process open with the web UI disabled.
 
     The lifecycle, detection and auto-start threads are daemons, so returning
@@ -303,11 +319,8 @@ def wait_for_shutdown():
     Ctrl+C, and `systemctl stop`, end it through the app's close sequence.
     """
     logging.info("Web server disabled; monitoring headless. Ctrl+C to stop.")
-    try:
-        while True:
-            time.sleep(1)
-    except KeyboardInterrupt:
-        logging.info("Stopping Palworld Monitor.")
+    while not stop_requested.wait(0.5):
+        pass
 
 
 if __name__ == "__main__":

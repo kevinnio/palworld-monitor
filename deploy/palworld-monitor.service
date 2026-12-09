@@ -41,6 +41,10 @@ Environment=LOG_LEVEL=INFO
 # releases the game port so clients reach the server directly, and exits 0.
 # It never stops PalServer: the game server keeps running after the monitor is
 # gone, so stop it yourself if you want it down with the monitor.
+# On an LGSM install a launch or stop in flight can outlast systemd's default
+# 90 s. Uncomment to let `systemctl stop` wait out the close sequence instead
+# of killing it (README explains the 170 s budget).
+#TimeoutStopSec=180
 
 [Install]
 WantedBy=multi-user.target

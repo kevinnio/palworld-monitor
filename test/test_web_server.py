@@ -291,3 +291,41 @@ class TestWebServerCommittedSnapshots:
 
         body = json.loads(response.data)
         assert body == {"success": True, "banned_players": ["111", "222"]}
+
+
+class TestServingThread:
+    """The listener runs on its own thread, so the app's close can run on ours."""
+
+    def test_start_serves_and_close_releases_the_port(self, settings):
+        import socket
+        import urllib.request
+
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        settings.web.port = port
+        server, _controller, _bus = make_server(settings)
+
+        server.start()
+        try:
+            assert server.is_serving() is True
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{port}/login", timeout=5
+            ) as response:
+                assert response.status == 200
+        finally:
+            server.close()
+
+        assert server.is_serving() is False
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=2):
+                raise AssertionError("the port is still accepting connections")
+        except OSError:
+            pass
+
+    def test_close_before_start_is_harmless(self, settings):
+        server, _controller, _bus = make_server(settings)
+
+        server.close()
+
+        assert server.is_serving() is False

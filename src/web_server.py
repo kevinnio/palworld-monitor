@@ -30,6 +30,7 @@ from flask_login import (
 from flask_wtf.csrf import CSRFProtect
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
+from werkzeug.serving import make_server
 from datetime import timedelta
 from src.palworld_control import PalWorldController
 from src.events import EventBus, Event
@@ -37,6 +38,9 @@ from src.auth import User, LoginAttemptTracker
 from src.version import get_monitor_version
 import logging
 import threading
+
+# How long `close()` waits for the request loop to notice the shutdown.
+HTTP_SERVER_JOIN_TIMEOUT = 10
 
 
 BUG_REPORT_URL = "https://github.com/kevinnio/palworld-monitor/issues/new"
@@ -137,6 +141,8 @@ class WebServer:
 
         self._sse_clients: list[queue.Queue] = []
         self._sse_lock = threading.RLock()
+        self._http_server = None
+        self._http_thread = None
 
         self._subscribe()
 
@@ -156,6 +162,8 @@ class WebServer:
         self._subscribed = True
 
     def close(self):
+        """Stop serving, then unsubscribe; safe when the server never started."""
+        self._stop_http_server()
         if not self._subscribed:
             return
         self.bus.unsubscribe(Event.SERVER_STARTED, self._on_committed)
@@ -165,6 +173,19 @@ class WebServer:
         self.bus.unsubscribe(Event.BAN_ADDED, self._on_committed)
         self.bus.unsubscribe(Event.BAN_REMOVED, self._on_committed)
         self._subscribed = False
+
+    def _stop_http_server(self):
+        """Shut the listener down and wait for its thread, if it is serving."""
+        if self._http_server is None:
+            return
+        self._http_server.shutdown()
+        if self._http_thread is not None:
+            self._http_thread.join(timeout=HTTP_SERVER_JOIN_TIMEOUT)
+            if self._http_thread.is_alive():
+                logging.warning("The dashboard thread did not stop in time")
+        self._http_server.server_close()
+        self._http_server = None
+        self._http_thread = None
 
     def _read_snapshot(self) -> dict:
         snapshot = dict(self.palworld_controller.get_snapshot())
@@ -417,10 +438,9 @@ class WebServer:
             "index.html",
             web=web,
             autoStop=self._settings.autoStop,
-            canSyncBans=(
-                web.controlServer
-                and bool(getattr(self.palworld_controller, "can_sync_bans", False))
-            ),
+            # Reconciliation is not control: turning the start/stop buttons off
+            # must not take away a dashboard's only path to a converged banlist.
+            canSyncBans=bool(self.palworld_controller.can_sync_bans),
             data=current_server_info,
             current_user=current_user,
         )
@@ -442,7 +462,7 @@ class WebServer:
     def _handle_sync_bans(self):
         """Handle a request to converge the server's banlist with its bans."""
         report = self.palworld_controller.sync_bans()
-        success = bool(getattr(report, "ok", False))
+        success = bool(report.ok)
         return self._json_state(
             success=success,
             message=self._sync_message(report, success),
@@ -515,8 +535,24 @@ class WebServer:
         snapshot = self._refresh_snapshot()
         return jsonify(success=True, banned_players=list(snapshot["banned_players"]))
 
-    def run(self):
-        """Start the web server.  Blocks the calling thread."""
+    def start(self):
+        """Serve the dashboard on a worker thread, and return once it is listening.
+
+        The app's lifetime is a wait for a stop, and the close sequence has to run
+        on the thread that owns it, so the request loop lives on its own thread.
+        Flask's own `app.run()` would park the caller inside the server instead,
+        leaving no thread to unwind when a stop signal sets the event.
+        """
         port = self._settings.web.port
         logging.info(f"Web server start - listening on 0.0.0.0:{port}")
-        self.app.run(host="0.0.0.0", port=port, debug=False)
+        self._http_server = make_server("0.0.0.0", port, self.app, threaded=True)
+        self._http_thread = threading.Thread(
+            target=self._http_server.serve_forever,
+            name="dashboard",
+            daemon=True,
+        )
+        self._http_thread.start()
+
+    def is_serving(self) -> bool:
+        """Whether the request loop is still running."""
+        return self._http_thread is not None and self._http_thread.is_alive()

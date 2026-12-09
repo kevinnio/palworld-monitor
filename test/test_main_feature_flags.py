@@ -42,19 +42,24 @@ class RecordingAutoStart(AutoStartManager):
 
 
 class FakeWebServer:
-    """Stands in for the dashboard; returns once the listener had its chance."""
+    """Stands in for the dashboard; serves until the listener had its chance."""
 
     def __init__(self, *args, **kwargs):
-        self.runs = 0
+        self.starts = 0
         self.closed = False
+        self._serving = False
 
-    def run(self):
-        self.runs += 1
+    def start(self):
+        self.starts += 1
         deadline = time.time() + 1
         while time.time() < deadline and not any(
             manager.sock is not None for manager in RecordingAutoStart.instances
         ):
             time.sleep(0.01)
+        self._serving = False
+
+    def is_serving(self):
+        return self._serving
 
     def close(self):
         self.closed = True
@@ -121,7 +126,11 @@ def startup(settings, tmp_path, monkeypatch):
     monkeypatch.setattr(main_module, "AutoStartManager", RecordingAutoStart)
     monkeypatch.setattr(main_module, "print_web_link", lambda port: None)
     monkeypatch.setattr(main_module, "start_update_check", fakes.update_check)
-    monkeypatch.setattr("builtins.print", lambda *a, **k: None)  # banner
+    printed = []
+    monkeypatch.setattr(
+        "builtins.print", lambda *a, **k: printed.append(" ".join(map(str, a)))
+    )
+    fakes.printed = printed
     monkeypatch.setattr("src.api_clients.RestClient", MagicMock)
 
     return fakes
@@ -165,21 +174,20 @@ class TestWebFlag:
     def test_disabled_starts_no_web_server_and_keeps_monitoring(
         self, startup, settings, monkeypatch
     ):
-        """web.enabled: false — no dashboard, but the process must not exit."""
+        """web.enabled: false — no dashboard, and the app parks instead of exiting."""
         settings.web.enabled = False
-        sleeps = []
+        parked = []
 
-        def stop_after_a_few_ticks(seconds):
-            sleeps.append(seconds)
-            if len(sleeps) == 3:
-                raise KeyboardInterrupt
+        def park_until_stopped(stop_requested):
+            parked.append(True)
+            stop_requested.set()  # as a stop signal does
 
-        monkeypatch.setattr(main_module.time, "sleep", stop_after_a_few_ticks)
+        monkeypatch.setattr(main_module, "wait_for_shutdown", park_until_stopped)
 
         main_module.main()
 
         startup.web_server_cls.assert_not_called()
-        assert len(sleeps) == 3
+        assert parked == [True]
         assert RecordingAutoStart.instances[0].listen_thread is None
         startup.controller.close.assert_called_once()
 
@@ -189,8 +197,29 @@ class TestWebFlag:
         main_module.main()
 
         startup.web_server_cls.assert_called_once()
-        assert startup.web_server.runs == 1
+        assert startup.web_server.starts == 1
         assert startup.web_server.closed is True
+
+
+class TestSettingsMessages:
+    """The console says the settings are good only once they have been checked."""
+
+    def test_a_valid_start_announces_the_settings_once(self, startup, settings):
+        startup.printed.clear()
+
+        main_module.main()
+
+        assert startup.printed.count("Settings loaded successfully.") == 1
+
+    def test_a_rejected_settings_file_never_announces_success(self, startup, settings):
+        settings.palserver.exePath = ""
+        startup.printed.clear()
+
+        with pytest.raises(SystemExit) as raised:
+            main_module.main()
+
+        assert raised.value.code == 1
+        assert "Settings loaded successfully." not in startup.printed
 
 
 class TestUpdateCheckFlag:
