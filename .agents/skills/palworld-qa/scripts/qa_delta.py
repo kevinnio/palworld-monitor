@@ -51,7 +51,7 @@ AREAS = (
             "src/logging_setup.py",
             "src/shutdown.py",
         ),
-        "H1–H3, H10, E3, E5, E6, E13, E22–E25, E29, E35, E38–E45",
+        "H1–H3, H10, E3, E5, E6, E13, E22–E25, E29, E35, E38–E45, E51",
     ),
     (
         "telemetry-build",

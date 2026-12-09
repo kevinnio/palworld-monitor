@@ -88,7 +88,7 @@ variants to the base settings for matching catalog scenarios:
 | Auto-stop disabled | `autoStart.enabled: false`, `autoStop.enabled: false`, `autoStop.stopDelay: 5`; use an empty adopted dummy and wait past guard plus delay |
 | Player tracking disabled | `playerTracking.enabled: false`, `autoStart.enabled: false`, `autoStop.enabled: false`; start a dummy with players and seed `banlist.txt` next to the dummy |
 | Web disabled | `web.enabled: false`, `autoStart.enabled: true`; verify through `<app-dir>/logs/palworld-monitor.log`, UDP 8211, and dummy REST 8212 instead of a dashboard |
-| Legacy settings file | Start from a file in the pre-section shape (`features:` with `autoStart`/`autoStop`/`playerTracking`, flat keys like `autoStopDelay`): expect one `moved:` log line per key, the same behavior as the equivalent section file, and a second start that changes and logs nothing |
+| Legacy settings file | The base settings written in the pre-section shape: `features:` with `playerTracking: true`, `autoStart: true`, `autoStop: true`, `updateCheck: true`, and `autoStop:` carrying only `stopDelay: 5`. Scenario E51 is the run: expect one `moved:` log line per legacy key, the behavior the section form with the same values gives, and a second start that changes and logs nothing |
 
 Expected results stay in `qa-checklist.md`; do not treat a variant setup alone
 as a pass.
