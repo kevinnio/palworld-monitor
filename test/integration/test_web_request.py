@@ -313,6 +313,72 @@ class TestStatusUpdatePolling:
         assert data["data"]["playerData"] == "unknown"
 
 
+class TestSnapshotFreshnessOnRequests:
+    """No request path answers with data older than the newest committed snapshot."""
+
+    @staticmethod
+    def _commit_newer_snapshot(web_app_factory):
+        """Move the dashboard to a newer snapshot, then lag the controller read.
+
+        Returns the older snapshot the controller now answers with, so a request
+        served from that read would show a stopped server at the old revision.
+        """
+        controller = web_app_factory.palworld_controller
+        older = dict(controller.get_snapshot.return_value)
+        controller.get_snapshot.return_value = {
+            **older,
+            "revision": 3,
+            "state": "RUNNING",
+            "palServerName": "Palpagos Dedicated",
+        }
+        web_app_factory._on_committed({"state": "RUNNING", "revision": 3})
+        controller.get_snapshot.return_value = older
+        return older
+
+    def test_page_load_serves_the_committed_running_state(
+        self, auth_client, web_app_factory
+    ):
+        self._commit_newer_snapshot(web_app_factory)
+
+        html = auth_client.get("/").get_data(as_text=True)
+
+        assert '<span id="serverStatusOn" class="status-on">Online</span>' in html
+        assert (
+            '<span id="serverStatusOff" class="status-off" style="display: none;">'
+            in html
+        )
+
+    def test_action_response_serves_the_committed_revision(
+        self, auth_client, web_app_factory
+    ):
+        self._commit_newer_snapshot(web_app_factory)
+
+        response = auth_client.post(
+            "/action",
+            data={"action": "getStatus"},
+            content_type="application/x-www-form-urlencoded",
+        )
+
+        body = response.get_json()
+        assert body["data"]["revision"] == 3
+        assert body["data"]["state"] == "RUNNING"
+
+    def test_stream_connection_serves_the_committed_revision(
+        self, auth_client, web_app_factory
+    ):
+        import json
+
+        self._commit_newer_snapshot(web_app_factory)
+
+        response = auth_client.get("/stream", buffered=False)
+        try:
+            event = json.loads(next(response.response).decode().removeprefix("data: "))
+            assert event["data"]["revision"] == 3
+            assert event["data"]["state"] == "RUNNING"
+        finally:
+            response.close()
+
+
 class TestServerStartStopActions:
     """Test suite for server start/stop actions."""
 

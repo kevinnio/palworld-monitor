@@ -226,6 +226,62 @@ class TestWebServerCommittedSnapshots:
 
         assert revisions == [1, 1, 2]
 
+    def test_json_state_serves_the_newest_accepted_snapshot(self, settings):
+        server, controller, bus = make_server(settings, make_snapshot(revision=1))
+        committed = make_snapshot(revision=3, state="RUNNING", banned_players=["999"])
+        controller.get_snapshot.return_value = committed
+        bus.publish(Event.SERVER_STATUS, {"state": "RUNNING", "revision": 3})
+        assert server.snapshot == committed
+
+        # The read serving the next request lags the snapshot above: an older
+        # revision, older state, and the ban data before that commit.
+        controller.get_snapshot.return_value = make_snapshot(
+            revision=2, state="STOPPED"
+        )
+
+        with server.app.test_request_context():
+            response = server._json_state()
+
+        body = json.loads(response.data)
+        assert body["data"] == committed
+
+    def test_page_load_serves_the_newest_accepted_snapshot(self, settings):
+        server, controller, bus = make_server(settings, make_snapshot(revision=1))
+        controller.get_snapshot.return_value = make_snapshot(
+            revision=3, state="RUNNING"
+        )
+        bus.publish(Event.SERVER_STATUS, {"state": "RUNNING", "revision": 3})
+        controller.get_snapshot.return_value = make_snapshot(
+            revision=2, state="STOPPED"
+        )
+
+        with server.app.test_request_context():
+            html = server._handle_index()
+
+        assert '<span id="serverStatusOn" class="status-on">Online</span>' in html
+        assert (
+            '<span id="serverStatusOff" class="status-off" style="display: none;">'
+            in html
+        )
+
+    def test_stream_connection_serves_the_newest_accepted_snapshot(self, settings):
+        server, controller, bus = make_server(settings, make_snapshot(revision=1))
+        controller.get_snapshot.return_value = make_snapshot(
+            revision=3, state="RUNNING"
+        )
+        bus.publish(Event.SERVER_STARTED, {"pid": 42, "revision": 3})
+        controller.get_snapshot.return_value = make_snapshot(
+            revision=2, state="STOPPED"
+        )
+
+        with server.app.test_request_context():
+            response = server._handle_stream()
+            first = json.loads(next(response.response).removeprefix("data: ").strip())
+            response.response.close()
+
+        assert first["data"]["revision"] == 3
+        assert first["data"]["state"] == "RUNNING"
+
     def test_get_banned_uses_committed_snapshot(self, settings):
         snapshot = make_snapshot(banned_players=["111", "222"])
         server, controller, _ = make_server(settings, snapshot)
