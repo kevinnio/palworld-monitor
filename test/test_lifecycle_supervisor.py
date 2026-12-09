@@ -1,5 +1,6 @@
 """Direct tests for synchronous supervisor message handling."""
 
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -505,3 +506,103 @@ class TestSupervisor:
         )
 
         assert lock_free_observations == [True, True]
+
+
+COMMITTED_EVENTS = (
+    Event.SERVER_STARTED,
+    Event.SERVER_STOPPED,
+    Event.SERVER_STATUS,
+    Event.LIFECYCLE_CHANGED,
+)
+
+
+def drive_committed_lifecycle(env):
+    """Walk every path that publishes a committed event, in the order they occur.
+
+    Startup reconcile, a start guarded by a scan, a roster commit, a confirmed
+    stop, then a start that adopts a live process and a stop the server refuses.
+    """
+    supervisor = env.supervisor
+    empty = ProcessSnapshot(tracked=None, tracked_running=False, found=None)
+
+    supervisor.handle(ProcessObservation(0, empty))
+
+    scan = supervisor.handle(StartCommand())[0]
+    assert isinstance(scan, ProcessScanRequest)
+    launch = supervisor.handle(ProcessScanResult(scan.generation, empty))[0]
+    assert isinstance(launch, LaunchRequest)
+    identity = ProcessIdentity(2001, 20.0)
+    env.pm.set_known_identity(identity)
+    env.pm.alive.add(identity.pid)
+    env.pm.found = identity
+    supervisor.handle(LaunchResult(launch.generation, identity))
+
+    poll = next(
+        request for request in supervisor.on_tick() if isinstance(request, PollRequest)
+    )
+    supervisor.handle(
+        RosterSample(poll.generation, identity, poll.seq, [["P1", "uid1", "111", "10"]])
+    )
+
+    stop = supervisor.handle(StopCommand())[0]
+    assert isinstance(stop, StopRequest)
+    supervisor.handle(StopResult(stop.generation, identity, True))
+
+    adopted = ProcessIdentity(3001, 30.0)
+    env.pm.found = adopted
+    env.pm.alive.add(adopted.pid)
+    scan = supervisor.handle(StartCommand())[0]
+    supervisor.handle(
+        ProcessScanResult(
+            scan.generation,
+            ProcessSnapshot(tracked=None, tracked_running=False, found=adopted),
+        )
+    )
+    stop = supervisor.handle(StopCommand())[0]
+    supervisor.handle(StopResult(stop.generation, adopted, False))
+    assert supervisor.state == LifecycleState.RUNNING
+
+
+class TestPublishOutsideStateLock:
+    """No committed event is published while the state lock is held.
+
+    The dashboard answers a committed event by reading a snapshot, and it holds
+    its own broadcast lock while doing so; a snapshot read takes the state lock.
+    An event published under the state lock therefore deadlocks a dashboard
+    request against the thread that published it.
+
+    The probe runs on a fresh thread for every publish: the supervisor's lock is
+    re-entrant for the thread that holds it, so a probe on the publishing thread
+    would report a lock held by that same thread as free.
+    """
+
+    def test_no_event_is_published_while_the_state_lock_is_held(self, env):
+        supervisor = env.supervisor
+        observations = []
+
+        def probe_state_lock(held):
+            # A fresh thread cannot take the lock only while a thread holds it.
+            acquired = supervisor._state_lock.acquire(blocking=False)
+            held.append(not acquired)
+            if acquired:
+                supervisor._state_lock.release()
+
+        def publish_spy(data):
+            held = []
+            worker = threading.Thread(target=probe_state_lock, args=(held,))
+            worker.start()
+            worker.join(timeout=5)
+            # A probe that never reached the lock cannot report it free.
+            observations.append((data.get("state"), held[0] if held else True))
+
+        for event in COMMITTED_EVENTS:
+            env.bus.subscribe(event, publish_spy)
+
+        drive_committed_lifecycle(env)
+
+        observed = {kind for kind, _ in env.events}
+        assert observed == set(COMMITTED_EVENTS), f"no publish for: {observed}"
+        assert observations, "the publish spy never ran"
+
+        states = [state for state, is_held in observations if is_held]
+        assert states == [], f"published while the state lock was held: {states}"
