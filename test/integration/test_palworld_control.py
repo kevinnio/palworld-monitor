@@ -259,9 +259,7 @@ class TestPalWorldController:
         assert harness.controller.state == LifecycleState.STOPPED
         assert len(harness.events_of(Event.SERVER_STARTED)) == started_before
 
-    def test_unadopted_found_process_is_not_launched_until_detection_adopts(
-        self, harness
-    ):
+    def test_start_scan_adopts_a_live_found_process(self, harness):
         identity = ProcessIdentity(2002, 20.0)
         harness.pm.found = identity
         harness.pm.alive.add(identity.pid)

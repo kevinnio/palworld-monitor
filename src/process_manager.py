@@ -388,10 +388,25 @@ class LGSMProcessManager(OSProcessManager):
 
 
 def create_process_manager(settings) -> OSProcessManager:
-    """Composition helper: pick the backend for this host."""
+    """Composition helper: pick the backend for this host.
+
+    LinuxGSM exists only on Linux. The setting is refused at startup on any other
+    host (`palserver.useLGSM` is validated there); if the manager is built anyway,
+    say so rather than pretending a native launch is an LGSM one.
+    """
     system = platform.system().lower()
     if system == "windows":
+        if settings.palserver.useLGSM:
+            logging.warning(
+                "palserver.useLGSM is ignored on Windows; managing the server "
+                "as a native process."
+            )
         return WindowsProcessManager(settings)
     if system == "linux" and settings.palserver.useLGSM:
         return LGSMProcessManager(settings)
+    if settings.palserver.useLGSM:
+        logging.warning(
+            f"palserver.useLGSM is ignored on {platform.system()}: LinuxGSM is "
+            "Linux only; managing the server as a native process."
+        )
     return LinuxProcessManager(settings)

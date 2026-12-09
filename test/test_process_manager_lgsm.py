@@ -247,27 +247,3 @@ class TestProcessIdentityTracking:
         assert reloaded.tracked_identity is not None
         assert reloaded.tracked_identity.pid == pid
         assert reloaded.tracked_identity.create_time is not None
-
-
-@pytest.mark.parametrize(
-    ("system", "use_lgsm", "expected_cls"),
-    [
-        ("Windows", False, "WindowsProcessManager"),
-        ("Windows", True, "WindowsProcessManager"),
-        ("Linux", False, "LinuxProcessManager"),
-        ("Linux", True, "LGSMProcessManager"),
-        ("Darwin", False, "LinuxProcessManager"),
-        ("Darwin", True, "LinuxProcessManager"),
-    ],
-)
-def test_create_process_manager_picks_host_backend(
-    monkeypatch, settings, tmp_path, system, use_lgsm, expected_cls
-):
-    from src.process_manager import create_process_manager
-
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("src.process_manager.platform.system", lambda: system)
-    settings.palserver.useLGSM = use_lgsm
-
-    manager = create_process_manager(settings)
-    assert type(manager).__name__ == expected_cls

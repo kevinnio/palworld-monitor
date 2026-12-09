@@ -232,3 +232,53 @@ def test_exited_child_is_not_running_before_it_is_reaped(manager):
         identity = manager._identity_for_pid(process.pid)
 
         assert manager.identity_is_running(identity) is False
+
+
+@pytest.mark.parametrize(
+    ("system", "use_lgsm", "expected_cls"),
+    [
+        ("Windows", False, "WindowsProcessManager"),
+        ("Windows", True, "WindowsProcessManager"),
+        ("Linux", False, "LinuxProcessManager"),
+        ("Linux", True, "LGSMProcessManager"),
+        ("Darwin", False, "LinuxProcessManager"),
+        ("Darwin", True, "LinuxProcessManager"),
+        # An unknown Unix-like system needs the native POSIX backend too: the
+        # LGSM script would otherwise be spawned with the server's arguments.
+        ("FreeBSD", False, "LinuxProcessManager"),
+        ("FreeBSD", True, "LinuxProcessManager"),
+        ("SunOS", True, "LinuxProcessManager"),
+        ("CYGWIN_NT-10.0", True, "LinuxProcessManager"),
+    ],
+)
+def test_create_process_manager_picks_host_backend(
+    monkeypatch, settings, tmp_path, system, use_lgsm, expected_cls
+):
+    """LinuxGSM is Linux only; every other host gets a native backend."""
+    from src.process_manager import create_process_manager
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("src.process_manager.platform.system", lambda: system)
+    settings.palserver.useLGSM = use_lgsm
+
+    manager = create_process_manager(settings)
+
+    assert type(manager).__name__ == expected_cls
+
+
+def test_create_process_manager_reports_an_ignored_lgsm_setting(
+    monkeypatch, settings, tmp_path, caplog
+):
+    """Silently spawning the LGSM script natively is what this guards against."""
+    import logging
+
+    from src.process_manager import create_process_manager
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("src.process_manager.platform.system", lambda: "Windows")
+    settings.palserver.useLGSM = True
+
+    with caplog.at_level(logging.WARNING):
+        create_process_manager(settings)
+
+    assert "palserver.useLGSM is ignored on Windows" in caplog.text

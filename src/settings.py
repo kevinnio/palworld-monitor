@@ -29,6 +29,7 @@ import difflib
 import logging
 import math
 import os
+import platform
 import re
 import secrets
 import shutil
@@ -268,6 +269,16 @@ class PalServerSettings(Section):
 
     def _validate(self, errors):
         """The server program the app launches must be a file that is there."""
+        if self.useLGSM and platform.system().lower() != "linux":
+            # The LGSM backend talks to the instance script through LinuxGSM's
+            # own module and console. Spawning the script directly as a Linux
+            # native process looks like a launch and commits a short-lived
+            # script as the server, so the setting is refused instead.
+            errors.append(
+                "palserver.useLGSM is Linux only (this host is "
+                f"{platform.system()}); manage the server natively instead"
+            )
+
         exe_path = self.exePath
         if not isinstance(exe_path, str) or not exe_path:
             # A value that is not text at all is reported by its field check; the
@@ -680,7 +691,6 @@ class Settings:
                     section, leaf = _split_path(path)
                     setattr(getattr(self, section), leaf, value)
                 _report_ignored_keys(ignored)
-                print("Settings loaded successfully.")
         except FileNotFoundError:
             logging.warning(f"Settings file not found: {file_path}")
         except yaml.YAMLError as e:

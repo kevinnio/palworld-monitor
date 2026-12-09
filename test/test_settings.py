@@ -545,6 +545,30 @@ class TestValidation:
             settings, _messages = read_file_as_settings(path, caplog)
             settings.validate_settings()
 
+    def test_use_lgsm_is_refused_off_linux(self, tmp_path, caplog, monkeypatch):
+        """The LGSM backend exists on Linux only; another host must say so."""
+        monkeypatch.setattr("src.settings.platform.system", lambda: "Windows")
+        with temp_server_exe() as server_exe:
+            data = copy.deepcopy(REQUIRED_SETTINGS)
+            data["palserver"].update(exePath=server_exe, useLGSM=True)
+            path = write_settings_yaml(tmp_path, data)
+
+            settings, _messages = read_file_as_settings(path, caplog)
+
+            with pytest.raises(ValueError, match="palserver.useLGSM is Linux only"):
+                settings.validate_settings()
+
+    def test_use_lgsm_is_accepted_on_linux(self, tmp_path, caplog, monkeypatch):
+        monkeypatch.setattr("src.settings.platform.system", lambda: "Linux")
+        with temp_server_exe() as server_exe:
+            data = copy.deepcopy(REQUIRED_SETTINGS)
+            data["palserver"].update(exePath=server_exe, useLGSM=True)
+            path = write_settings_yaml(tmp_path, data)
+
+            settings, _messages = read_file_as_settings(path, caplog)
+
+            settings.validate_settings()
+
     def test_validate_settings_server_path_does_not_exist(self, tmp_path, caplog):
         data = copy.deepcopy(REQUIRED_SETTINGS)
         data["palserver"]["exePath"] = "/nonexistent/path/to/server.exe"
@@ -920,6 +944,31 @@ class TestLegacyLayoutUpgrade:
 class TestDocumentedDefaults:
     """What the app starts with is what the documentation promises."""
 
+    def test_the_readme_shutdown_budget_names_the_numbers_the_code_uses(self):
+        """The LGSM and worker-join numbers in README are the constants it spends.
+
+        A documented timeout that no test binds drifts the first time someone
+        tunes a constant; this is the same guard the auto-stop default has.
+        """
+        from src.lifecycle import runtime
+        from src.process_manager import LGSMProcessManager
+
+        with open(README_PATH, encoding="utf-8") as handle:
+            readme = handle.read()
+
+        worker_join = runtime._WORKER_JOIN_TIMEOUT
+        process_join = runtime._PROCESS_WORKER_JOIN_TIMEOUT
+        # Four short-lived workers plus the one that runs a launch or stop; the
+        # telemetry worker is one of the short-lived ones.
+        total = process_join + 4 * worker_join
+
+        assert f"{LGSMProcessManager.LGSM_COMMAND_TIMEOUT} s" in readme
+        assert f"{LGSMProcessManager.STARTUP_TIMEOUT} s" in readme
+        assert f"{process_join} s" in readme
+        assert f"up to {total} s" in readme
+        assert f"{total - worker_join} s" in readme
+        assert f"TimeoutStopSec={total + 10}" in readme
+
     def test_documented_auto_stop_delay_is_the_code_default(self):
         """The code default is 600, matching the documentation.
 
@@ -1038,6 +1087,19 @@ class TestIgnoredSettingKeys:
         _settings, lines = read_and_report(data, tmp_path, caplog)
 
         assert lines_naming(lines, "logging")
+
+    def test_a_setting_name_that_is_also_a_section_name_is_never_a_setting(
+        self, tmp_path, caplog
+    ):
+        """`autoStop: 5` names a section: the delay stays at its default and it says so."""
+        data = copy.deepcopy(REQUIRED_SETTINGS)
+        data["autoStop"] = 5
+
+        settings, lines = read_and_report(data, tmp_path, caplog)
+
+        assert lines_naming(lines, "autoStop")
+        assert settings.autoStop.stopDelay == DEFAULT_AUTO_STOP_DELAY
+        assert settings.autoStop.enabled is True
 
     def test_a_key_under_the_wrong_section_names_the_key_that_works(
         self, tmp_path, caplog
