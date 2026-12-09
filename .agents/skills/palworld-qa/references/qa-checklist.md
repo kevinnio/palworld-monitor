@@ -20,7 +20,7 @@ Run these every QA pass. Expected results are requirements, not observations.
 | H7 | Unban a player | Unban TestPlayer2 | Inline success message; row returns to offline/normal actions; banned list no longer contains the ID |
 | H8 | Stop from the dashboard | Click Stop Server | Stopping appears, then Offline; tracked players are offline; Start visible, Stop hidden |
 | H9 | Restart | Start again after stop | STARTING then RUNNING; fresh roster; no ghost players from the previous generation |
-| H10 | Auto-stop notice visibility | Run once with autoStop disabled and once enabled | Disabled: no notice. Enabled + RUNNING: notice visible with formatted delay and live countdown when empty. Enabled + STARTING/STOPPING/STOPPED: hidden |
+| H10 | Auto-stop notice visibility | Run once with autoStop disabled, once enabled with a readable roster, and once enabled with REST unreachable | Disabled: no notice. Enabled + RUNNING + readable roster: notice visible with formatted delay and live countdown when empty. Enabled + REST unreachable: no countdown and no notice, since an empty sample cannot be confirmed. Enabled + STARTING/STOPPING/STOPPED: hidden |
 
 ## Edge cases: lifecycle and process
 
@@ -80,7 +80,7 @@ Run these every QA pass. Expected results are requirements, not observations.
 
 | ID | Scenario | Steps | Expected |
 |----|----------|-------|----------|
-| E35 | Monitor stops cleanly on a stop signal | Start with the dashboard open, then ask the OS to stop the process: `kill` or `systemctl stop` (SIGTERM) and Ctrl-C (SIGINT) on Linux; Ctrl-C and Ctrl-Break on Windows from an attached console; repeat with the dashboard disabled | The log names the received signal and stops the monitor; the close sequence runs once, web server first, then the auto-start listener, then the controller; the process exits 0 with no traceback and no thread left running; with the dashboard off the same sequence runs. On Windows read the *Known gaps* note below: the signal is recorded and the game server is left running, and the exit status is the one the console assigns, so treat the log and the released ports as the requirement there |
+| E35 | Monitor stops cleanly on a stop signal | Start with the dashboard open, then ask the OS to stop the process: `kill` or `systemctl stop` (SIGTERM) and Ctrl-C (SIGINT) on Linux; Ctrl-C and Ctrl-Break on Windows from an attached console; repeat with the dashboard disabled | The log names the received signal and stops the monitor; the close sequence runs once, web server first, then the auto-start listener, then the controller; the process exits 0 with no traceback and no thread left running, and the listening port is released; with the dashboard off the same sequence runs. The handler only sets the event the app waits on, so a signal also works when it arrives while the process is starting up |
 | E36 | Game server outlives the monitor | Start the server, then stop the monitor with a signal while the state is RUNNING | The PalServer keeps running: its process and REST port stay open after the monitor exits and the monitor logs no stop command for it |
 | E37 | Second signal during shutdown is ignored | Send the stop signal again while the close sequence is running | Exactly one close sequence in the log; no second shutdown and no traceback; exit stays 0 |
 | E38 | Ignored settings key with a nearer spelling | Add `palserver.stopDelay` and a `palserver.pollingRat` typo to the temp `settings.yaml`; start the app and read the log | One `Ignoring settings key '<path>': its value is not used. Did you mean '<name>'?` warning per key naming the setting that is used; startup is not fatal; the values under `autoStop:` and `palserver.pollingRate` take effect |
@@ -92,7 +92,7 @@ Run these every QA pass. Expected results are requirements, not observations.
 | E44 | Size rotation with compressed backups and caps | Set a small `logging.maxSize` (for example `1 KB`) with `logging.backupCount: 3`; generate volume with `LOG_LEVEL=DEBUG` and dashboard traffic | The active file stays near the cap; `.gz` backups appear in `<app-dir>/logs` and never exceed the configured count; logging continues after each rotation |
 | E45 | `LOG_LEVEL` controls file verbosity | Start with `LOG_LEVEL=DEBUG`, open the dashboard, start and stop the server, then repeat without it | Debug lines (events, REST, lifecycle) are in the file at DEBUG and absent by default; info and above appear in both |
 | E46 | Roster file is replaced whole | Run with players, stop the server, inspect `<app-dir>/data/` | `players.json` is complete valid JSON matching the last committed roster, with no temp file left beside it |
-| E47 | Sync Bans stays hidden when unsupported and reports failure if invoked | With a server whose REST API lists no bans, inspect Server details on `/`, then post `action=syncBans` to `/action` through the page fetch path | No Sync Bans button is rendered on the dashboard; the `/action` response reports the server's ban list is not readable and that nothing was synchronized; `banlist.txt` is unchanged; the log records the same reason |
+| E47 | Sync Bans stays hidden when unsupported and reports failure if invoked | With a server whose REST API lists no bans, inspect Server details on `/`, then post `action=syncBans` to `/action` through the page fetch path; then, in a test-only client that reports `supports_ban_list = True`, load `/` again | With the shipped client no Sync Bans button is rendered, since it is gated on the client's capability alone (not on `web.controlServer`); a capable client renders it; the `/action` response reports the server's ban list is not readable and that nothing was synchronized; `banlist.txt` is unchanged; the log records the same reason |
 | E51 | Older settings file is moved into its sections on start | Write `<app-dir>/settings.yaml` in the pre-section shape: a `features:` block with `playerTracking: true`, `autoStart: true`, `autoStop: true`, `updateCheck: true`, and a top-level `autoStop:` carrying only `stopDelay: 5`; start the app and read the log, open the dashboard, start a dummy and let it auto-stop, then start the app again on the same file and read the log and the file | The first start logs one `moved: <old> -> <new>` warning per legacy key (`moved: features.autoStart -> autoStart.enabled`, the same for `autoStop`, `playerTracking`, `updateCheck`) and no `Ignoring settings key` line for them; every value applies, so the dashboard renders, a connect starts the server, and an empty server stops after 5 s — the same behavior the equivalent file written in the current section layout gives; `settings.yaml` now holds each feature as its own section with `enabled:` and `stopDelay: 5` untouched under `autoStop:`; the second start logs no `moved:` line and leaves the file as the first start wrote it |
 
 ## Edge cases: web display options
@@ -130,7 +130,7 @@ not replace the visible results and manual actions in the scenarios above.
 | H4, E7 | Unit snapshots/revision ordering; integration payloads; auto-stop E2E reads committed SSE states |
 | H5–H7, E10 | Unit API calls/ban storage; integration action routes and dummy API; E2E browser kick/ban/unban |
 | H9, E4, E11, E14 | Unit listener behavior and zombie rejection; integration restarts, process replacement, stale generations, thread cleanup, and an unreaped Linux child |
-| H10 | Integration initial HTML checks when stopped, running, and auto-stop disabled |
+| H10 | Integration initial HTML checks when stopped, running, auto-stop disabled, and when the roster is unreadable (notice hidden, no countdown) |
 | E3 | Unit packet/listener behavior; E2E sends a real UDP packet and checks process discovery |
 | E5, E15 | Unit REST failure/policy rules; integration blocked I/O, roster preservation, and late-response rejection |
 | E6 | Unit deadline/freshness policy; integration revalidation; E2E healthy empty roster, startup guard, STOPPING/STOPPED, and confirmed exit |
@@ -143,13 +143,13 @@ not replace the visible results and manual actions in the scenarios above.
 | E29 | Unit telemetry generation/reset and API parsing; integration telemetry worker and server-detail rendering |
 | E30 | Unit exact-tag, commit-hash, packaged-version, and no-Git resolution |
 | E31 | Integration bug-report URL construction and version-only prefill |
-| E35–E37 | Integration `test/integration/test_graceful_shutdown.py`: a stop signal runs the close sequence once (from a signal and from the dashboard), the controller threads are joined, a running PalServer is left alone, the exit is 0, and a mid-shutdown signal is ignored |
+| E35-E37 | Integration `test/integration/test_graceful_shutdown.py`: the handler only wakes the park, the close sequence runs once (from a signal and when the dashboard stops), `run_app()` returns normally, the controller threads are joined, a running PalServer is left alone, a signal before the park still closes, a signal during shutdown is ignored, repeated signals are bounded, and the dashboard's listener starts and releases its port |
 | E38–E40 | Unit `test/test_settings.py` for ignored-key warnings with and without suggestions and for defaults; `test/test_setup_wizard.py` for the keys the wizard writes |
 | E51 | Unit `test/test_settings.py` for the in-place layout upgrade: one `moved:` line per legacy key, the values applied at their section paths, a partly-moved file moving only what is left, a legacy key superseded by a value already at the current path, a second load that changes and logs nothing, and an unwritable file applying the values as a warning |
 | E41–E42 | Unit `test/test_logging_setup.py` for app-folder resolution from source, from the exe, and by `--app-dir` and the environment, settings-file location including the `src/` fallback note |
 | E43–E45 | Unit `test/test_logging_setup.py` for append across restarts, size rotation with gzipped backups, count and age caps, and `LOG_LEVEL` |
 | E46 | Unit `test/test_player_manager.py` for a save leaving no temp file behind and a process stopped mid-write leaving the previous roster readable |
-| E47, E50 | Unit `test/test_banlist_manager.py` and integration `test/integration/test_ban_state.py` for an unreadable server ban list writing nothing and reporting it, server-first ban and unban, and an unverifiable write being restored |
+| E47, E50 | Unit `test/test_banlist_manager.py` and integration `test/integration/test_ban_state.py` for an unreadable server ban list writing nothing and reporting it, server-first ban and unban, an unverifiable write being restored, a ban keeping a line the server appended, a storage failure reported as `False`, and the Sync Bans button rendering for a capable client and not otherwise |
 | E48 | Integration `test/integration/test_web_request.py` renders the game address only when the setting is on; the hidden layout is checked in the browser |
 | E49 | Unit and integration startup reconciliation of a persisted roster with `STOPPED`; the restarted dashboard is checked in the browser |
 
@@ -185,10 +185,10 @@ Test locations and commands:
 
 Known gaps, recorded by runs, not requirements:
 
-- Windows console stop signals (E35, E37): Ctrl-C and Ctrl-Break reach the
-  installed handler, and the game server is left running, but a dashboard parked
-  in its request loop is not unwound, so no close-sequence line is logged: after
-  Ctrl-C the process keeps serving, and Ctrl-Break ends it with exit 21.
-  `test/integration/test_graceful_shutdown.py` calls the handler in the main
-  thread, so it does not cover a console delivery. Re-check E35 on Windows when
-  the stop path wakes the parked loop.
+- Windows console delivery is not covered by an automated test. The stop path
+  itself is: the handler only sets the event `run_app()` waits on, so a signal
+  works on the main thread, on a console control thread, and before the wait
+  starts (`test/integration/test_graceful_shutdown.py`). What no test here can
+  prove is that a harness without a real console can deliver `CTRL_C_EVENT` or
+  `CTRL_BREAK_EVENT` to the child at all; a run from an attached console is the
+  check for that half.

@@ -56,9 +56,10 @@ real PalServer or unrelated service on those ports. Setup steps and test details
 - Start or stop the server manually.
 - Kick, ban or unban players, including bans already stored by PalServer.
 - Synchronize the server's `banlist.txt` with what the server bans (**Sync
-  bans**). PalServer's REST API does not report its own ban list, so the
-  dashboard says when a change follows the server's answer without being
-  confirmed against that list.
+  bans**), when the configured server client can report its ban list. PalServer's
+  REST API does not report its own ban list, so with the shipped client the
+  button is not shown; the dashboard says when a change follows the server's
+  answer without being confirmed against that list.
 
 ### Dashboard screenshots
 
@@ -214,10 +215,13 @@ starting with `SIGTERM received; stopping Palworld Monitor`.
 `data/players.json` is replaced whole — a temp file in the same folder, then a
 rename — so a kill in the middle of a roster write leaves the previous roster
 readable and no stray files. On native installs, shutdown finishes well within
-systemd's default `TimeoutStopSec` (90 s). On LinuxGSM installs, an in-flight
-LGSM start or stop can take up to 120 s (the monitor waits up to 150 s for it to
-finish), so raise `TimeoutStopSec=150` in the unit file if you want `systemctl
-stop` to wait out an in-flight LGSM command.
+systemd's default `TimeoutStopSec` (90 s). The monitor joins its workers one
+after another, and the worker that runs a launch or stop gets the longest
+budget: 5 s per worker, 150 s for that one, so up to 170 s with the dashboard and
+165 s without. On LinuxGSM installs a single command in flight can take up to
+120 s and a start adds 30 s of its own, which is where the 150 s comes from.
+Raise `TimeoutStopSec=180` in the unit file if you want `systemctl stop` to wait
+out an in-flight LGSM command instead of killing the close sequence.
 
 </details>
 
