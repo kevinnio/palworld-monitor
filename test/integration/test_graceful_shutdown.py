@@ -352,3 +352,47 @@ class TestDashboardPark:
         main_module.run_app(app.controller, app.process_manager, app.bus, app.settings)
 
         assert dashboard.closed is True
+
+
+class TestRealDashboard:
+    """The real listener on its own thread, stopped by the same signal path."""
+
+    def test_the_dashboard_serves_until_a_signal_stops_the_app(
+        self, app, settings, monkeypatch
+    ):
+        import socket
+        import urllib.request
+
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        settings.web.enabled = True
+        settings.web.port = port
+        monkeypatch.setattr(main_module, "print_web_link", lambda web_port: None)
+
+        served = {}
+
+        def request_then_stop():
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                try:
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/login", timeout=2
+                    ) as response:
+                        served["status"] = response.status
+                        break
+                except OSError:
+                    time.sleep(0.1)
+            deliver(signal.SIGINT)
+
+        request = threading.Thread(target=request_then_stop, daemon=True)
+        request.start()
+        main_module.run_app(app.controller, app.process_manager, app.bus, settings)
+        request.join(10)
+
+        assert served.get("status") == 200
+        assert active_controller_threads() == []
+        # The listener is released with the app, so the port is free again.
+        with pytest.raises(OSError):
+            with socket.create_connection(("127.0.0.1", port), timeout=2):
+                pass
