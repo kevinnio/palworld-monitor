@@ -42,20 +42,32 @@ web:
   showServerIP: false
 
 # ============================================================================
-# Feature flags
+# Auto-start: start the server when a player tries to connect to a stopped one
 # ============================================================================
-features:
-  playerTracking: true
-  autoStart: true
-  autoStop: true
-  updateCheck: true
+autoStart:
+  enabled: true
 
 # ============================================================================
-# Auto Stop settings
+# Auto-stop: stop the server when no player is online
 # ============================================================================
 autoStop:
-  # Seconds before auto-stopping the server
+  enabled: true
+  # Seconds of an empty server before stopping it
   stopDelay: 600
+
+# ============================================================================
+# Player tracking: who is online, and the server's ban list kept in step
+# ============================================================================
+playerTracking:
+  # For banning to work, the server's Pal/Saved/SaveGames/banlist.txt must be
+  # writable by the account running the monitor.
+  enabled: true
+
+# ============================================================================
+# Update check: look for a newer release of the monitor at startup
+# ============================================================================
+updateCheck:
+  enabled: true
 
 # ============================================================================
 # Security & Rate Limiting

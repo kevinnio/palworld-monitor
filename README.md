@@ -112,10 +112,11 @@ keeps reading it and prints where to move it.
 | `web.username` | `--web-username USER` | Web admin username (default `admin`) |
 | `web.controlServer` | — | Enable server start/stop controls in the web UI |
 | `web.showServerIP` | — | Show the server IP address in the web UI |
-| `features.autoStart` | `--no-auto-start` | Disable auto-start when a player connects |
-| `features.autoStop` | `--no-auto-stop` | Disable auto-stop when the server is empty |
-| `features.playerTracking` | — | Track online/offline players. Important: for banning to work properly, `Pal/Saved/SaveGames/banlist.txt` must be writable by the account running the monitor |
-| `autoStop.stopDelay` | — | Seconds of an empty server before auto-stop (built-in default `600`; first-run setup writes the same `600`) |
+| `autoStart.enabled` | `--no-auto-start` | Disable auto-start when a player connects |
+| `autoStop.enabled` | `--no-auto-stop` | Disable auto-stop when the server is empty |
+| `autoStop.stopDelay` | `--auto-stop-delay SEC` | Seconds of an empty server before auto-stop (built-in default `600`; first-run setup writes the same `600`) |
+| `playerTracking.enabled` | — | Track online/offline players. Important: for banning to work properly, `Pal/Saved/SaveGames/banlist.txt` must be writable by the account running the monitor |
+| `updateCheck.enabled` | `--no-update-check` | Disable the startup check for a newer release |
 | `security.sessionSecretKey` | — | Key that signs the web session cookie. Leave `null`: the app generates one and saves it to `session_secret.key` next to `settings.yaml` |
 | `security.sessionTimeout` | — | Seconds a logged-in web session stays valid (default `3600`) |
 | `security.maxLoginAttempts` | — | Failed logins from one IP before the web UI locks it out (default `5`) |
@@ -134,11 +135,19 @@ keeps reading it and prints where to move it.
 list every CLI flag. Of the `logging.*` settings only `logging.dir` has a flag
 (`--log-dir`), the rest are file-only.
 
-First-run setup writes the `security.*` and `logging.*` blocks with the defaults
-above, and `autoStop.stopDelay` with the same value as its built-in default.
+Every setting is written in the section named for the feature it controls, and
+the path in the file is the name the app uses, so the flag above writes the same
+setting the file line does. First-run setup writes every section with the
+defaults above, `autoStop.stopDelay` included: the file it writes states the
+defaults the app starts with.
 `palserver.host` is the key where first-run setup writes a value that is not the
 built-in default: the built-in is `localhost` (`src/settings.py`), the wizard
 writes `127.0.0.1` (`src/setup_wizard.py`).
+
+A file from before this shape needs no work from you: the next start moves each key
+into its section and logs a `moved:` line for it, keeping every value as you wrote
+it. A key the app does not know is reported as ignored, with the path it should have
+been written under, and nothing is read from it.
 
 ### Logs
 

@@ -57,12 +57,14 @@ web:
   controlServer: true
   showServerIP: false
 
-features:
-  playerTracking: true
-  autoStart: true
-  autoStop: false
+autoStart:
+  enabled: true
+
+playerTracking:
+  enabled: true
 
 autoStop:
+  enabled: false
   stopDelay: 5
 
 security:
@@ -80,12 +82,13 @@ variants to the base settings for matching catalog scenarios:
 
 | Variant | Settings and setup |
 |---------|--------------------|
-| Base / happy path | `autoStart: true`, `autoStop: false` |
-| Degraded REST | `restPort: 8299`, `autoStart: false`, `autoStop: true`; start a dummy before the monitor so it is adopted while REST is unavailable |
-| Auto-stop | `autoStart: false`, `autoStop: true`, `stopDelay: 5`; after monitor startup cleanup and initial STOPPED, start a dummy with `DUMMY_PLAYER_COUNT=0` and wait past the 30 s startup guard plus delay |
-| Auto-stop disabled | `autoStart: false`, `autoStop: false`, `stopDelay: 5`; use an empty adopted dummy and wait past guard plus delay |
-| Player tracking disabled | `playerTracking: false`, `autoStart: false`, `autoStop: false`; start a dummy with players and seed `banlist.txt` next to the dummy |
-| Web disabled | `web.enabled: false`, `autoStart: true`; verify through `<app-dir>/logs/palworld-monitor.log`, UDP 8211, and dummy REST 8212 instead of a dashboard |
+| Base / happy path | `autoStart.enabled: true`, `autoStop.enabled: false` |
+| Degraded REST | `restPort: 8299`, `autoStart.enabled: false`, `autoStop.enabled: true`; start a dummy before the monitor so it is adopted while REST is unavailable |
+| Auto-stop | `autoStart.enabled: false`, `autoStop.enabled: true`, `autoStop.stopDelay: 5`; after monitor startup cleanup and initial STOPPED, start a dummy with `DUMMY_PLAYER_COUNT=0` and wait past the 30 s startup guard plus delay |
+| Auto-stop disabled | `autoStart.enabled: false`, `autoStop.enabled: false`, `autoStop.stopDelay: 5`; use an empty adopted dummy and wait past guard plus delay |
+| Player tracking disabled | `playerTracking.enabled: false`, `autoStart.enabled: false`, `autoStop.enabled: false`; start a dummy with players and seed `banlist.txt` next to the dummy |
+| Web disabled | `web.enabled: false`, `autoStart.enabled: true`; verify through `<app-dir>/logs/palworld-monitor.log`, UDP 8211, and dummy REST 8212 instead of a dashboard |
+| Legacy settings file | Start from a file in the pre-section shape (`features:` with `autoStart`/`autoStop`/`playerTracking`, flat keys like `autoStopDelay`): expect one `moved:` log line per key, the same behavior as the equivalent section file, and a second start that changes and logs nothing |
 
 Expected results stay in `qa-checklist.md`; do not treat a variant setup alone
 as a pass.
