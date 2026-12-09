@@ -3,11 +3,10 @@
 `run_app()` is the lifetime of the app: it parks in the dashboard, or in a plain
 wait when the dashboard is off. A stop signal is delivered on the main thread and
 raises out of that park, so the `finally` that has always released the app does
-the rest. These tests drive that function with a real controller on the fake
-process manager from `test_palworld_control.py`, which covers the whole path a
-`systemctl stop` takes: signal, worker shutdown, exit status — and that the
-running Palworld server is left alone, since the close sequence releases only
-the monitor's own resources.
+the rest. These tests drive that function with a real controller on the shared
+fakes in `test/support/`, which covers the whole path a `systemctl stop` takes:
+signal, worker shutdown, exit status — and that the running Palworld server is
+left alone, since the close sequence releases only the monitor's own resources.
 
 Real signal delivery is exercised where the OS can deliver to a single process
 (`SIGTERM`, POSIX). Windows delivers a console break to a whole process group, so
@@ -32,15 +31,12 @@ from src.lifecycle.messages import LifecycleState, ProcessIdentity
 from src.palworld_control import PalWorldController
 from src.player_manager import PlayerManager
 from src.shutdown import STOP_SIGNAL_NAMES, install_signal_handlers
-from test.integration.test_palworld_control import FakeClient, FakeProcessManager
-from test.support import wait_until
-
-CONTROLLER_THREAD_NAMES = {
-    "palworld-lifecycle",
-    "palworld-detection",
-    "palworld-poll",
-    "palworld-process",
-}
+from test.support import (
+    CONTROLLER_THREAD_NAMES,
+    FakeClient,
+    FakeProcessManager,
+    wait_until,
+)
 
 
 def active_controller_threads():
