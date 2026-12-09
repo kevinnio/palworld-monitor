@@ -96,9 +96,9 @@ class FakeProcessManager:
 
 @pytest.fixture
 def env(settings, tmp_path, request):
-    settings.pollingRate = 0.01
-    settings.autoStop = False
-    settings.autoStopDelay = 60
+    settings.palserver.pollingRate = 0.01
+    settings.autoStop.enabled = False
+    settings.autoStop.stopDelay = 60
     bus = EventBus()
     pm = FakeProcessManager()
     players = PlayerManager(
@@ -216,8 +216,8 @@ class TestSupervisor:
         assert telemetry_request().needs_version
 
     def test_snapshot_reports_auto_stop_countdown_only_while_empty(self, env, settings):
-        settings.autoStop = True
-        settings.autoStopDelay = 120
+        settings.autoStop.enabled = True
+        settings.autoStop.stopDelay = 120
         identity = start_running(env)
         generation = env.supervisor.generation
 
@@ -252,12 +252,12 @@ class TestSupervisor:
         assert len(events_of(env, Event.SERVER_STOPPED)) == 1
 
     def test_disabled_auto_stop_never_arms_or_stops(self, env, settings):
-        """features.autoStop: false — an idle empty server stays up indefinitely."""
-        settings.autoStop = False
+        """autoStop.enabled: false — an idle empty server stays up indefinitely."""
+        settings.autoStop.enabled = False
         start_running(env)
 
         for seq in (1, 2, 3):
-            env.clock.advance(settings.autoStopDelay + 60)
+            env.clock.advance(settings.autoStop.stopDelay + 60)
             env.supervisor.handle(
                 RosterSample(env.supervisor.generation, env.pm.identity, seq, [])
             )

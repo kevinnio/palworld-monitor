@@ -78,7 +78,7 @@ class AutoStartManager:
 
     def open_palworld_port_socket(self):
         """Open socket before listen. Thread-safe."""
-        palworld_server_port = self._settings.palworldServerPort
+        palworld_server_port = self._settings.palserver.port
         max_retries = 5
         retry_delay = 2
 

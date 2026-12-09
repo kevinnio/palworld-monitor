@@ -246,7 +246,7 @@ class LifecycleRuntime:
                 self._observations.put(ProcessObservation(generation, snapshot))
             except Exception:
                 logging.exception("Process detection failed")
-            self._closing.wait(self._settings.pollingRate)
+            self._closing.wait(self._settings.palserver.pollingRate)
 
     def _poll_worker(self):
         while not self._closing.is_set():
@@ -289,8 +289,8 @@ class LifecycleRuntime:
     def _run_launch(self, request: LaunchRequest):
         try:
             identity = self.process_manager.launch_process(
-                self._settings.palworldServerExePath,
-                self._settings.palworldExeArguments,
+                self._settings.palserver.exePath,
+                self._settings.palserver.exeArguments,
             )
         except Exception:
             logging.exception("Server launch failed")

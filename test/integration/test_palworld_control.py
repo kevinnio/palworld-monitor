@@ -194,10 +194,10 @@ CONTROLLER_THREAD_NAMES = {
 
 @pytest.fixture
 def harness(settings, tmp_path):
-    settings.pollingRate = 0.01
-    settings.autoStop = False
-    settings.autoStopDelay = 60
-    settings.enablePlayerTracking = True
+    settings.palserver.pollingRate = 0.01
+    settings.autoStop.enabled = False
+    settings.autoStop.stopDelay = 60
+    settings.playerTracking.enabled = True
 
     bus = EventBus()
     client = FakeClient()
@@ -310,7 +310,7 @@ class TestPalWorldController:
     def test_blocked_rest_at_deadline_does_not_stop_on_an_old_empty_sample(
         self, harness
     ):
-        harness.settings.autoStop = True
+        harness.settings.autoStop.enabled = True
         harness.client.players = []
         harness.start_with_process()
         wait_until(lambda: harness.controller.get_snapshot()["playerData"] == "ok")
@@ -325,7 +325,7 @@ class TestPalWorldController:
         harness.client.entered.clear()
         harness.client.block = threading.Event()
         wait_until(lambda: harness.client.entered.is_set())
-        harness.clock.advance(harness.settings.autoStopDelay + 1)
+        harness.clock.advance(harness.settings.autoStop.stopDelay + 1)
         time.sleep(0.1)
         assert harness.controller.state == LifecycleState.RUNNING
 
@@ -342,7 +342,7 @@ class TestPalWorldController:
         assert harness.controller.state == LifecycleState.RUNNING
 
     def test_auto_stop_waits_for_a_fresh_empty_sample_to_confirm(self, harness):
-        harness.settings.autoStop = True
+        harness.settings.autoStop.enabled = True
         harness.client.players = []
         harness.start_with_process()
         wait_until(lambda: harness.controller.get_snapshot()["playerData"] == "ok")
@@ -354,7 +354,7 @@ class TestPalWorldController:
         harness.client.entered.clear()
         harness.client.block = threading.Event()
         wait_until(lambda: harness.client.entered.is_set())
-        harness.clock.advance(harness.settings.autoStopDelay + 1)
+        harness.clock.advance(harness.settings.autoStop.stopDelay + 1)
         time.sleep(0.1)
         assert harness.controller.state == LifecycleState.RUNNING
 
@@ -591,7 +591,7 @@ class TestPalWorldController:
         wait_until(lambda: harness.controller.get_snapshot()["playerData"] == "ok")
 
         # Enable auto-stop after the server is up and the roster is known.
-        harness.settings.autoStop = True
+        harness.settings.autoStop.enabled = True
 
         player_left_events = []
         harness.bus.subscribe(
@@ -625,7 +625,7 @@ class TestPalWorldController:
         wait_until(lambda: harness.controller.state == LifecycleState.STOPPED)
 
     def test_old_auto_stop_deadline_cannot_stop_a_restarted_generation(self, harness):
-        harness.settings.autoStop = True
+        harness.settings.autoStop.enabled = True
         harness.client.players = []
         harness.start_with_process(ProcessIdentity(1001, 10.0))
         wait_until(lambda: harness.controller.get_snapshot()["playerData"] == "ok")
@@ -761,7 +761,7 @@ def test_sync_bans_is_owned_by_the_ban_manager(
 
 
 def settings_auto_stop_delay(harness):
-    return harness.settings.autoStopDelay
+    return harness.settings.autoStop.stopDelay
 
 
 def _dummy_process_manager(pid_file, settings):

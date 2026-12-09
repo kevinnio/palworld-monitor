@@ -173,8 +173,8 @@ class TestPlayerManager:
     def test_tracking_disabled_drops_the_roster(
         self, player_manager, settings, monkeypatch
     ):
-        """features.playerTracking: false — a roster sample is not stored or persisted."""
-        monkeypatch.setattr(settings, "enablePlayerTracking", False)
+        """playerTracking.enabled: false — a roster sample is not stored or persisted."""
+        monkeypatch.setattr(settings.playerTracking, "enabled", False)
 
         bus_events = []
         player_manager.bus.subscribe(

@@ -7,12 +7,7 @@ import socket
 
 import yaml
 
-from src.settings import (
-    DEFAULT_LOG_SETTINGS,
-    DEFAULT_SECURITY_SETTINGS,
-    DEFAULT_SETTINGS,
-    NESTED_KEY_MAPPING,
-)
+from src.settings import SECTION_CLASSES
 
 
 def auto_detect_palserver():
@@ -167,44 +162,24 @@ def configure_palserver_rest_api(exe_path, admin_password=None):
 
 
 def _default_config(exe_path, admin_pass, web_pass, use_lgsm=False):
-    """Return the default settings dict for a new installation."""
-    return {
-        "palserver": {
+    """Return the settings dict for a new installation.
+
+    Every section starts from the defaults its class declares in
+    `src/settings.py`, and each key is the leaf of the documented path for that
+    setting, so the first-run file states the defaults the app starts with — and
+    is a file the app reads back with nothing in it quietly dropped.
+    """
+    config = {cls.PATH: cls().values() for cls in SECTION_CLASSES}
+    config["palserver"].update(
+        {
             "exePath": exe_path,
             "host": "127.0.0.1",
-            "port": 8211,
             "adminPassword": admin_pass,
             "useLGSM": use_lgsm,
-            "restPort": 8212,
-            "pollingRate": 5,
-        },
-        "web": {
-            "enabled": True,
-            "port": 8213,
-            "username": "admin",
-            "password": web_pass,
-            "controlServer": True,
-            "showServerIP": False,
-        },
-        "features": {
-            "playerTracking": True,
-            "autoStart": True,
-            "autoStop": True,
-        },
-        "autoStop": {
-            # The same default the app starts with: the first-run file states the
-            # delay, and it states it once, from `src/settings.py`.
-            "stopDelay": DEFAULT_SETTINGS["autoStopDelay"],
-        },
-        "security": dict(DEFAULT_SECURITY_SETTINGS),
-        # The documented key names for each log default, taken from the loader's
-        # own table: a file the app writes for the user must be one the app
-        # reads back, with nothing in it quietly dropped.
-        "logging": {
-            nested: DEFAULT_LOG_SETTINGS[flat]
-            for nested, flat in NESTED_KEY_MAPPING["logging"].items()
-        },
-    }
+        }
+    )
+    config["web"].update({"password": web_pass})
+    return config
 
 
 def _strip_wrapping_quotes(path):

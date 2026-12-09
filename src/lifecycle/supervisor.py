@@ -61,7 +61,7 @@ class Supervisor:
 
         self.server_starting_cooldown = 5
         self.server_stopping_cooldown = 5
-        self.poll_interval = self._settings.pollingRate
+        self.poll_interval = self._settings.palserver.pollingRate
         self.last_server_started_time = 0.0
         self.last_server_stopped_time = 0.0
 
@@ -639,9 +639,10 @@ class Supervisor:
     # ------------------------------------------------------------------
 
     def _auto_stop_config(self) -> auto_stop.AutoStopConfig:
+        auto_stop_settings = self._settings.autoStop
         return auto_stop.AutoStopConfig(
-            enabled=self._settings.autoStop,
-            delay=self._settings.autoStopDelay,
+            enabled=auto_stop_settings.enabled,
+            delay=auto_stop_settings.stopDelay,
         )
 
     def _expire_auto_stop(self, generation: int) -> list:

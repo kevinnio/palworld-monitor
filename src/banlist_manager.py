@@ -68,7 +68,7 @@ class BanlistManager:
 
     def _warn_if_unusable(self):
         """Log access problems when the player-tracking dashboard is enabled."""
-        if not self._settings.useWebServer or not self._settings.enablePlayerTracking:
+        if not self._settings.web.enabled or not self._settings.playerTracking.enabled:
             return
         for warning in self.access_warnings():
             logging.warning(warning)
@@ -80,7 +80,7 @@ class BanlistManager:
             str or None: Path to banlist.txt or None if not found
         """
         try:
-            server_exe_path = self._settings.palworldServerExePath
+            server_exe_path = self._settings.palserver.exePath
             if not server_exe_path:
                 return None
             server_dir = os.path.dirname(os.path.abspath(server_exe_path))

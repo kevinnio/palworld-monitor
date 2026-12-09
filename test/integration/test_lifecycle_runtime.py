@@ -59,8 +59,8 @@ class FakeClient:
 
 @pytest.fixture
 def runtime_env(settings, tmp_path, request):
-    settings.pollingRate = 0.01
-    settings.autoStop = False
+    settings.palserver.pollingRate = 0.01
+    settings.autoStop.enabled = False
     bus = EventBus()
     pm = FakeProcessManager()
     client = FakeClient()

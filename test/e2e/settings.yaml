@@ -17,13 +17,15 @@ web:
   controlServer: true
   showServerIP: false
 
-features:
-  playerTracking: true
-  autoStart: true
-  autoStop: true
+autoStart:
+  enabled: true
 
 autoStop:
+  enabled: true
   stopDelay: 5
+
+playerTracking:
+  enabled: true
 
 security:
   sessionSecretKey: null

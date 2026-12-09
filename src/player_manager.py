@@ -136,7 +136,7 @@ class PlayerManager:
         Returns the committed roster to persist. No file I/O: the caller
         defers the write to its worker.
         """
-        if not self._settings.enablePlayerTracking:
+        if not self._settings.playerTracking.enabled:
             with self._lock:
                 self.players = {}
             return {}
@@ -177,7 +177,7 @@ class PlayerManager:
         dashboard can still show who was online. Returns the committed roster
         to persist; no file I/O.
         """
-        if not self._settings.enablePlayerTracking:
+        if not self._settings.playerTracking.enabled:
             with self._lock:
                 self.players = {}
             return {}

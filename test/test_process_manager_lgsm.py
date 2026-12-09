@@ -159,8 +159,8 @@ class TestLGSMProcessManager:
         manager.identity_is_running = MagicMock(return_value=False)
 
         with patch.object(
-            settings,
-            "palworldServerExePath",
+            settings.palserver,
+            "exePath",
             "/home/gameserver/pwserver/pwserver",
         ):
             result = manager.terminate_process(identity)
@@ -267,7 +267,7 @@ def test_create_process_manager_picks_host_backend(
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("src.process_manager.platform.system", lambda: system)
-    settings.useLGSM = use_lgsm
+    settings.palserver.useLGSM = use_lgsm
 
     manager = create_process_manager(settings)
     assert type(manager).__name__ == expected_cls

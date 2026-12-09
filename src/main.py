@@ -117,7 +117,7 @@ def resolve_startup_paths(args):
     """
     return StartupPaths(
         app_dir=resolve_app_dir(_absolute(args.appDir)),
-        log_dir=_absolute(args.logDir),
+        log_dir=_absolute(getattr(args, "logging.dir")),
         settings_path=_absolute(args.settings)
         or _absolute(os.environ.get(SETTINGS_ENV)),
     )
@@ -166,7 +166,7 @@ def main():
     paths = resolve_startup_paths(args)
     # apply_overrides reads the raw flags; give it the resolved log folder so a
     # relative --log-dir means one folder in both logging phases.
-    args.logDir = paths.log_dir
+    setattr(args, "logging.dir", paths.log_dir)
 
     app_dir, active_log_config = enter_app_folder_and_start_logging(paths)
     settings_path, settings_note = _determine_settings_path(
@@ -180,7 +180,11 @@ def main():
     if not os.path.exists(settings_path):
         try:
             detected = auto_detect_palserver()
-            interactive_setup(settings_path, detected, use_lgsm=bool(args.useLGSM))
+            interactive_setup(
+                settings_path,
+                detected,
+                use_lgsm=bool(getattr(args, "palserver.useLGSM")),
+            )
         except EOFError:
             print("error: no terminal available for interactive setup.")
             print(
@@ -222,13 +226,13 @@ def main():
         banlist_manager=BanlistManager(bus=bus, settings=settings, client=client),
         bus=bus,
         settings=settings,
-        telemetry_enabled=settings.useWebServer,
+        telemetry_enabled=settings.web.enabled,
     )
     palworld_controller.start()
 
     # A newer release is checked once, off the startup path: a daemon thread
     # with a short timeout, so boot never waits on the network.
-    if settings.updateCheck:
+    if settings.updateCheck.enabled:
         start_update_check()
 
     run_app(palworld_controller, process_manager, bus, settings)
@@ -249,7 +253,7 @@ def run_app(
     resources. The Palworld server is not among them: it outlives the monitor.
     """
     auto_start_manager = None
-    if settings.autoStart:
+    if settings.autoStart.enabled:
         auto_start_manager = AutoStartManager(
             palworld_controller, bus=bus, settings=settings
         )
@@ -281,8 +285,8 @@ def run_app(
     close_app_once = install_signal_handlers(close_app)
 
     try:
-        if settings.useWebServer:
-            print_web_link(settings.webServerPort)
+        if settings.web.enabled:
+            print_web_link(settings.web.port)
             web_server = WebServer(palworld_controller, bus=bus, settings=settings)
             web_server.run()
         else:

@@ -290,7 +290,7 @@ class LinuxProcessManager(OSProcessManager):
 class LGSMProcessManager(OSProcessManager):
     """Process manager for a PalServer managed by LinuxGSM (LGSM).
 
-    `exe_path`/`palworldServerExePath` is the LGSM instance script (e.g.
+    `exe_path`/`palserver.exePath` is the LGSM instance script (e.g.
     `/home/gameserver/pwserver/pwserver`), not the PalServer binary itself.
     Start/stop go through the script's own `start`/`stop` commands rather
     than spawning or killing the game process directly, because LGSM tracks
@@ -359,7 +359,7 @@ class LGSMProcessManager(OSProcessManager):
     ) -> Optional[bool]:
         with self._lock:
             current = self._identity
-            exe_path = self._exe_path or self._settings.palworldServerExePath
+            exe_path = self._exe_path or self._settings.palserver.exePath
         if current is None:
             return False
         if expected is not None and not current.matches(expected):
@@ -392,6 +392,6 @@ def create_process_manager(settings) -> OSProcessManager:
     system = platform.system().lower()
     if system == "windows":
         return WindowsProcessManager(settings)
-    if system == "linux" and getattr(settings, "useLGSM", False):
+    if system == "linux" and settings.palserver.useLGSM:
         return LGSMProcessManager(settings)
     return LinuxProcessManager(settings)

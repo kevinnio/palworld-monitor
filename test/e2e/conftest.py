@@ -50,8 +50,8 @@ def logged_in_page(page, app_process):
     page.goto(f"{BASE_URL}/login")
     expect(page.locator("text=Admin Login")).to_be_visible()
 
-    page.fill("input[name='username']", settings.webUsername)
-    page.fill("input[name='password']", settings.webPassword)
+    page.fill("input[name='username']", settings.web.username)
+    page.fill("input[name='password']", settings.web.password)
     page.locator("button[type='submit']").click(timeout=10000)
     page.wait_for_url(f"{BASE_URL}/", timeout=15000)
 

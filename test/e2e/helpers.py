@@ -17,7 +17,7 @@ TEST_SETTINGS = Path(__file__).resolve().parent / "settings.yaml"
 DUMMY_SCRIPT = PROJECT_ROOT / "test" / "e2e" / "dummy" / "PalServer-Dummy.py"
 settings.readSettings(TEST_SETTINGS)
 
-BASE_URL = f"http://localhost:{settings.webServerPort}"
+BASE_URL = f"http://localhost:{settings.web.port}"
 
 
 def _pids_listening_on_port(port):
@@ -116,7 +116,7 @@ def is_palworld_running():
 @contextmanager
 def run_monitor_app():
     """Start the monitor with the canonical test settings, then tear it down."""
-    web_port = settings.webServerPort
+    web_port = settings.web.port
     if not free_port(web_port):
         raise RuntimeError(f"Could not free web port {web_port} for the test app")
     kill_existing_palworld()
@@ -161,5 +161,5 @@ def run_monitor_app():
         kill_existing_palworld()
         remove_stale_pid_files()
         free_port(web_port, timeout=5)
-        for pid in _pids_listening_on_port(settings.palworldRESTPort):
+        for pid in _pids_listening_on_port(settings.palserver.restPort):
             kill_tree(pid)

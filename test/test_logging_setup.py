@@ -40,11 +40,14 @@ from src.main import (
     resolve_startup_paths,
 )
 from src.settings import (
-    DEFAULT_LOG_SETTINGS,
+    LoggingSettings,
     MAX_LOG_BACKUP_COUNT,
     Settings,
     parse_size,
 )
+
+# The defaults a normal install gets, read from the section that declares them.
+LOG_DEFAULTS = LoggingSettings()
 
 LOG_PREFIX = "line-"
 
@@ -75,11 +78,11 @@ def config_for(log_dir, **overrides):
     values = {
         "log_dir": log_dir,
         "level": "INFO",
-        "max_bytes": parse_size(DEFAULT_LOG_SETTINGS["logMaxSize"]),
-        "backup_count": DEFAULT_LOG_SETTINGS["logBackupCount"],
-        "rotate": DEFAULT_LOG_SETTINGS["logRotate"],
-        "compress": DEFAULT_LOG_SETTINGS["logCompress"],
-        "retention_days": DEFAULT_LOG_SETTINGS["logRetentionDays"],
+        "max_bytes": parse_size(LOG_DEFAULTS.maxSize),
+        "backup_count": LOG_DEFAULTS.backupCount,
+        "rotate": LOG_DEFAULTS.rotate,
+        "compress": LOG_DEFAULTS.compress,
+        "retention_days": LOG_DEFAULTS.retentionDays,
     }
     values.update(overrides)
     return LogConfig(**values)
@@ -566,7 +569,9 @@ class TestAppFolder:
         self, tmp_path, monkeypatch, logging_sandbox
     ):
         chosen = os.path.join(str(tmp_path), "app")
-        args = SimpleNamespace(appDir=chosen, logDir=None, settings=None)
+        args = SimpleNamespace(
+            **{"appDir": chosen, "logging.dir": None, "settings": None}
+        )
         monkeypatch.chdir(tmp_path)
 
         app_dir, config = enter_app_folder_and_start_logging(
@@ -590,7 +595,9 @@ class TestAppFolder:
 
         apply_overrides(parse_args(["--app-dir", chosen]), settings)
 
-        assert settings.get("appDir") is None
+        # Where the app keeps its files is not a setting: nothing lands on the
+        # settings instance, not as a section and not as a key.
+        assert not hasattr(settings, "appDir")
 
     def test_relative_flags_are_resolved_where_the_user_typed_them(
         self, tmp_path, monkeypatch
@@ -598,7 +605,9 @@ class TestAppFolder:
         shell = os.path.join(str(tmp_path), "shell")
         os.makedirs(shell)
         monkeypatch.chdir(shell)
-        args = SimpleNamespace(appDir="app", logDir="mylogs", settings="conf/prod.yaml")
+        args = SimpleNamespace(
+            **{"appDir": "app", "logging.dir": "mylogs", "settings": "conf/prod.yaml"}
+        )
 
         paths = resolve_startup_paths(args)
 
@@ -618,13 +627,15 @@ class TestAppFolder:
         shell = os.path.join(str(tmp_path), "shell")
         os.makedirs(shell)
         monkeypatch.chdir(shell)
-        args = SimpleNamespace(appDir="app", logDir="mylogs", settings=None)
+        args = SimpleNamespace(
+            **{"appDir": "app", "logging.dir": "mylogs", "settings": None}
+        )
         paths = resolve_startup_paths(args)
 
         app_dir, active = enter_app_folder_and_start_logging(paths)
         # What apply_overrides does with the (already resolved) flag.
         settings = Settings()
-        settings["logDir"] = paths.log_dir
+        settings.logging.dir = paths.log_dir
         configured = _log_config(settings, app_dir, cli_log_dir=paths.log_dir)
 
         expected = os.path.join(shell, "mylogs")
@@ -653,7 +664,9 @@ class TestAppFolder:
         monkeypatch.setenv(SETTINGS_ENV, explicit)
         found, _ = _determine_settings_path(
             resolve_startup_paths(
-                SimpleNamespace(settings=None, appDir=None, logDir=None)
+                SimpleNamespace(
+                    **{"settings": None, "appDir": None, "logging.dir": None}
+                )
             ).settings_path,
             str(tmp_path),
         )
@@ -746,12 +759,12 @@ class TestZeroConfigDefaults:
         assert os.path.normpath(config.log_dir) == os.path.normpath(
             os.path.join(str(tmp_path), "logs")
         )
-        assert config.max_bytes == parse_size(DEFAULT_LOG_SETTINGS["logMaxSize"])
+        assert config.max_bytes == parse_size(LOG_DEFAULTS.maxSize)
         assert config.max_bytes == 5 * 1024 * 1024
-        assert config.backup_count == DEFAULT_LOG_SETTINGS["logBackupCount"]
+        assert config.backup_count == LOG_DEFAULTS.backupCount
         assert config.rotate is True
         assert config.compress is True
-        assert config.retention_days == DEFAULT_LOG_SETTINGS["logRetentionDays"]
+        assert config.retention_days == LOG_DEFAULTS.retentionDays
 
     def test_bootstrap_before_settings_exist_uses_the_defaults(self, tmp_path):
         config = _log_config(None, str(tmp_path))
@@ -795,15 +808,15 @@ class TestZeroConfigDefaults:
         self, tmp_path
     ):
         settings = Settings()
-        settings["logMaxSize"] = "five megabytes"
-        settings["logRetentionDays"] = None
+        settings.logging.maxSize = "five megabytes"
+        settings.logging.retentionDays = None
 
         # Bootstrap logging must not fail on a bad value; validation reports it.
         config = _log_config(settings, str(tmp_path))
-        assert config.max_bytes == parse_size(DEFAULT_LOG_SETTINGS["logMaxSize"])
-        assert config.retention_days == DEFAULT_LOG_SETTINGS["logRetentionDays"]
+        assert config.max_bytes == parse_size(LOG_DEFAULTS.maxSize)
+        assert config.retention_days == LOG_DEFAULTS.retentionDays
 
-        with pytest.raises(ValueError, match="logMaxSize"):
+        with pytest.raises(ValueError, match="logging.maxSize"):
             settings.validate_settings()
 
     def test_cli_flag_is_applied_as_a_settings_override(self, tmp_path):
@@ -820,39 +833,39 @@ class TestInvalidLogSettings:
 
     def test_infinite_values_are_reported_and_fall_back(self, tmp_path):
         settings = Settings()
-        settings["logMaxSize"] = float("inf")
-        settings["logBackupCount"] = float("inf")
+        settings.logging.maxSize = float("inf")
+        settings.logging.backupCount = float("inf")
 
         # Bootstrap must not fail: the defaults are used until validation runs.
         config = _log_config(settings, str(tmp_path))
-        assert config.max_bytes == parse_size(DEFAULT_LOG_SETTINGS["logMaxSize"])
-        assert config.backup_count == DEFAULT_LOG_SETTINGS["logBackupCount"]
+        assert config.max_bytes == parse_size(LOG_DEFAULTS.maxSize)
+        assert config.backup_count == LOG_DEFAULTS.backupCount
 
         with pytest.raises(ValueError) as excinfo:
             settings.validate_settings()
-        assert "logMaxSize" in str(excinfo.value)
-        assert "logBackupCount" in str(excinfo.value)
+        assert "logging.maxSize" in str(excinfo.value)
+        assert "logging.backupCount" in str(excinfo.value)
 
     def test_absurd_backup_count_is_rejected(self):
         settings = Settings()
-        settings["logBackupCount"] = MAX_LOG_BACKUP_COUNT + 1
+        settings.logging.backupCount = MAX_LOG_BACKUP_COUNT + 1
 
-        with pytest.raises(ValueError, match="logBackupCount"):
+        with pytest.raises(ValueError, match="logging.backupCount"):
             settings.validate_settings()
 
     def test_rotation_flags_must_be_booleans(self):
         settings = Settings()
-        settings["logRotate"] = "false"
-        settings["logCompress"] = 0
+        settings.logging.rotate = "false"
+        settings.logging.compress = 0
 
         with pytest.raises(ValueError) as excinfo:
             settings.validate_settings()
-        assert "logRotate" in str(excinfo.value)
-        assert "logCompress" in str(excinfo.value)
+        assert "logging.rotate" in str(excinfo.value)
+        assert "logging.compress" in str(excinfo.value)
 
     def test_an_absurd_backup_count_is_clamped_before_validation(self, tmp_path):
         settings = Settings()
-        settings["logBackupCount"] = 10**8
+        settings.logging.backupCount = 10**8
 
         # Bootstrap configures logging before validation runs: the handler must
         # never see a count that large.
@@ -860,9 +873,9 @@ class TestInvalidLogSettings:
 
     def test_log_dir_must_be_a_path(self):
         settings = Settings()
-        settings["logDir"] = 5
+        settings.logging.dir = 5
 
-        with pytest.raises(ValueError, match="logDir"):
+        with pytest.raises(ValueError, match="logging.dir"):
             settings.validate_settings()
 
 

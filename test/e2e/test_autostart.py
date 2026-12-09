@@ -20,7 +20,7 @@ def test_autostart(app_process):
     try:
         sock.sendto(
             b"\x09\x08\x00",
-            (settings.palworldServerHost, settings.palworldServerPort),
+            (settings.palserver.host, settings.palserver.port),
         )
     finally:
         sock.close()

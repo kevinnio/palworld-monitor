@@ -21,7 +21,7 @@ import time
 from dataclasses import dataclass
 
 from src.settings import (
-    DEFAULT_LOG_SETTINGS,
+    LoggingSettings,
     MAX_LOG_BACKUP_COUNT,
     MAX_LOG_RETENTION_DAYS,
     parse_size,
@@ -96,27 +96,27 @@ def _as_size(value, default):
 def _log_config(settings_obj, app_dir, cli_log_dir=None):
     """Build the LogConfig to apply.
 
-    Reads the settings layer (CLI overrides are already applied to it) and falls
-    back to DEFAULT_LOG_SETTINGS for anything unset. *settings_obj* is None
-    during bootstrap, before settings.yaml has been read, when only the CLI flags
-    are known.
+    Reads the settings layer (CLI overrides are already applied to it); a section
+    always holds every field, so nothing here needs a fallback. *settings_obj* is
+    None during bootstrap, before settings.yaml has been read, when only the CLI
+    flags are known: the schema's defaults apply then.
     """
-    get = settings_obj.get if settings_obj is not None else DEFAULT_LOG_SETTINGS.get
-    backup_count = _as_int(
-        get("logBackupCount"), DEFAULT_LOG_SETTINGS["logBackupCount"]
+    logging_settings = (
+        settings_obj.logging if settings_obj is not None else LoggingSettings()
     )
+    backup_count = _as_int(logging_settings.backupCount, LoggingSettings().backupCount)
     retention_days = _as_int(
-        get("logRetentionDays"), DEFAULT_LOG_SETTINGS["logRetentionDays"]
+        logging_settings.retentionDays, LoggingSettings().retentionDays
     )
     return LogConfig(
-        log_dir=_resolve_log_dir(cli_log_dir or get("logDir"), app_dir),
+        log_dir=_resolve_log_dir(cli_log_dir or logging_settings.dir, app_dir),
         level=os.environ.get("LOG_LEVEL", DEFAULT_LOG_LEVEL).upper(),
-        max_bytes=_as_size(get("logMaxSize"), DEFAULT_LOG_SETTINGS["logMaxSize"]),
+        max_bytes=_as_size(logging_settings.maxSize, LoggingSettings().maxSize),
         # Validation reports out-of-range values, but bootstrap runs before it:
         # clamp here so a typo cannot make the first rollover walk a huge range.
         backup_count=max(0, min(backup_count, MAX_LOG_BACKUP_COUNT)),
-        rotate=bool(get("logRotate")),
-        compress=bool(get("logCompress")),
+        rotate=bool(logging_settings.rotate),
+        compress=bool(logging_settings.compress),
         retention_days=max(0, min(retention_days, MAX_LOG_RETENTION_DAYS)),
     )
 

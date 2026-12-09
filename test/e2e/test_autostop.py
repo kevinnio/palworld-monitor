@@ -23,7 +23,7 @@ def test_autostop(app_process):
     with requests.Session() as session:
         login = session.post(
             f"{BASE_URL}/login",
-            data={"username": settings.webUsername, "password": settings.webPassword},
+            data={"username": settings.web.username, "password": settings.web.password},
             allow_redirects=False,
             timeout=5,
         )
@@ -85,7 +85,7 @@ def test_autostop(app_process):
                         assert saw_stopping, "Dummy exited without an automatic stop"
                         proc.wait(timeout=10)
                         guard = AutoStopConfig(
-                            True, settings.autoStopDelay
+                            True, settings.autoStop.stopDelay
                         ).startup_guard
                         assert time.monotonic() - started_at >= guard
                         return

@@ -85,7 +85,7 @@ def dummy_process():
 @pytest.fixture
 def rest_client(settings, dummy_process):
     """A RestClient aimed at the dummy, with its password."""
-    settings.palworldServerAdminPassword = "palworld123"
+    settings.palserver.adminPassword = "palworld123"
     return RestClient(
         settings,
     )
@@ -124,8 +124,8 @@ def test_refused_server_ban_leaves_the_file_alone(settings, tmp_path):
 
 def rest_client_unavailable(settings):
     """A client whose server is not listening: every call fails."""
-    settings.palworldRESTPort = 8299
-    settings.palworldServerAdminPassword = "palworld123"
+    settings.palserver.restPort = 8299
+    settings.palserver.adminPassword = "palworld123"
     return RestClient(
         settings,
     )
@@ -186,8 +186,8 @@ def dashboard(rest_client, tmp_path, settings):
     client.post(
         "/login",
         data={
-            "username": settings.webUsername,
-            "password": settings.webPassword,
+            "username": settings.web.username,
+            "password": settings.web.password,
         },
         follow_redirects=False,
     )

@@ -51,12 +51,12 @@ def lgsm(tmp_path, monkeypatch, settings, test_sleep_script):
 
     # Keep monitor PID/data files separate from the script's working directory.
     monkeypatch.chdir(tmp_path)
-    settings.useLGSM = True
-    settings.palworldServerExePath = str(script)
-    settings.palworldExeArguments = ""
-    settings.palworldServerAdminPassword = "palworld123"
-    settings.pollingRate = 0.05
-    settings.autoStop = False
+    settings.palserver.useLGSM = True
+    settings.palserver.exePath = str(script)
+    settings.palserver.exeArguments = ""
+    settings.palserver.adminPassword = "palworld123"
+    settings.palserver.pollingRate = 0.05
+    settings.autoStop.enabled = False
     manager = create_process_manager(
         settings,
     )

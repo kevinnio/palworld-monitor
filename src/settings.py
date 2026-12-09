@@ -269,7 +269,10 @@ class PalServerSettings(Section):
     def _validate(self, errors):
         """The server program the app launches must be a file that is there."""
         exe_path = self.exePath
-        if not exe_path:
+        if not isinstance(exe_path, str) or not exe_path:
+            # A value that is not text at all is reported by its field check; the
+            # path has nothing to look up here, and a lookup would only add a
+            # crash on top of the message the operator already has.
             return
         what = "LGSM script" if self.useLGSM else "Palworld server executable"
         resolved = shutil.which(exe_path) or exe_path

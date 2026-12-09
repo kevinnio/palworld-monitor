@@ -45,7 +45,7 @@ class TestAutoStartSubscriptions:
 
     def _listening_manager(self, settings):
         """An AutoStartManager whose listener is bound to an ephemeral port."""
-        settings.palworldServerPort = 0
+        settings.palserver.port = 0
         bus = EventBus()
         manager = AutoStartManager(
             self._stopped_controller(), settings=settings, bus=bus
@@ -160,7 +160,7 @@ class TestAutoStartSocketHandling:
         mock_sock = MagicMock()
         mock_sock.recvfrom.return_value = (
             FIRST_PACKET_PATTERN,
-            ("127.0.0.1", settings.palworldServerPort),
+            ("127.0.0.1", settings.palserver.port),
         )
 
         manager.sock = mock_sock
@@ -192,7 +192,7 @@ class TestAutoStartSocketHandling:
         assert manager.sock.recvfrom.call_count == 2
 
     def test_idle_listener_thread_exits_on_close(self, settings):
-        settings.palworldServerPort = 0
+        settings.palserver.port = 0
         manager = AutoStartManager(None, EventBus(), settings)
         assert manager.open_palworld_port_socket() is True
         assert manager.sock.gettimeout() == 0.2
@@ -373,7 +373,7 @@ class TestAutoStartAbortFlow:
 
     def test_listen_palworld_access_stops_existing_thread(self, settings):
         """Starting a new listener replaces the previous thread."""
-        settings.palworldServerPort = 0
+        settings.palserver.port = 0
         controller = MagicMock()
         controller.state = LifecycleState.STOPPED
         manager = AutoStartManager(controller, EventBus(), settings)

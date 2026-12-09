@@ -299,24 +299,24 @@ class TestStartUpdateCheck:
 
 class TestSettingsIntegration:
     def test_update_check_defaults_on(self):
-        assert Settings().updateCheck is True
+        assert Settings().updateCheck.enabled is True
 
     def test_yaml_disables_the_check(self, tmp_path):
         path = tmp_path / "settings.yaml"
-        path.write_text("features:\n  updateCheck: false\n", encoding="utf-8")
+        path.write_text("updateCheck:\n  enabled: false\n", encoding="utf-8")
         settings = Settings()
         settings.readSettings(str(path))
-        assert settings.updateCheck is False
+        assert settings.updateCheck.enabled is False
 
     def test_flag_disables_the_check(self):
         settings = Settings()
         apply_overrides(parse_args(["--no-update-check"]), settings)
-        assert settings.updateCheck is False
+        assert settings.updateCheck.enabled is False
 
     def test_cli_flag_overrides_yaml_enabled(self, tmp_path):
         path = tmp_path / "settings.yaml"
-        path.write_text("features:\n  updateCheck: true\n", encoding="utf-8")
+        path.write_text("updateCheck:\n  enabled: true\n", encoding="utf-8")
         settings = Settings()
         settings.readSettings(str(path))
         apply_overrides(parse_args(["--no-update-check"]), settings)
-        assert settings.updateCheck is False
+        assert settings.updateCheck.enabled is False

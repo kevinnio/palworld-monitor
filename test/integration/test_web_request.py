@@ -118,7 +118,7 @@ class TestFailedLoginFlow:
                 follow_redirects=False,
             ).get_data(as_text=True)
 
-        # settings.maxLoginAttempts is 5; warnings start at two remaining.
+        # settings.security.maxLoginAttempts is 5; warnings start at two remaining.
         assert "attempts remaining" not in fail_login()
         assert "attempts remaining" not in fail_login()
         assert "2 attempts remaining before lockout" in fail_login()
@@ -188,8 +188,8 @@ class TestIndexPageRendering:
     def test_ssr_formats_uptime_and_auto_stop_countdown(
         self, auth_client, web_app_factory, settings
     ):
-        settings.autoStop = True
-        settings.autoStopDelay = 600
+        settings.autoStop.enabled = True
+        settings.autoStop.stopDelay = 600
         snapshot = dict(web_app_factory.palworld_controller.get_snapshot.return_value)
         snapshot.update(
             state="RUNNING", uptimeSeconds=4325, autoStopRemainingSeconds=75
@@ -211,14 +211,14 @@ class TestIndexPageRendering:
     def test_server_ip_uses_game_port_and_includes_copy_button(
         self, auth_client, settings
     ):
-        settings.showServerIPAddress = True
-        settings.palworldServerPort = 8211
-        settings.webServerPort = 8213
+        settings.web.showServerIP = True
+        settings.palserver.port = 8211
+        settings.web.port = 8213
 
         html = auth_client.get("/").get_data(as_text=True)
 
-        assert f":{settings.palworldServerPort}</span>" in html
-        assert f":{settings.webServerPort}</span>" not in html
+        assert f":{settings.palserver.port}</span>" in html
+        assert f":{settings.web.port}</span>" not in html
         assert 'data-copy-target="IP"' in html
 
     @pytest.mark.parametrize(
@@ -227,7 +227,7 @@ class TestIndexPageRendering:
     def test_auto_stop_notice_matches_settings_and_state(
         self, auth_client, web_app_factory, settings, enabled, running
     ):
-        settings.autoStop = enabled
+        settings.autoStop.enabled = enabled
         snapshot = dict(web_app_factory.palworld_controller.get_snapshot.return_value)
         snapshot["state"] = "RUNNING" if running else "STOPPED"
         web_app_factory.palworld_controller.get_snapshot.return_value = snapshot
@@ -279,7 +279,7 @@ class TestIndexPageRendering:
     def test_dashboard_hides_controls_when_web_control_is_disabled(
         self, auth_client, settings
     ):
-        settings.controlServerThroughWeb = False
+        settings.web.controlServer = False
 
         html = auth_client.get("/").get_data(as_text=True)
 
@@ -334,7 +334,7 @@ class TestServerStartStopActions:
         getattr(web_app_factory.palworld_controller, method).assert_called_once()
         body = response.get_json()
         assert body["data"]["state"] == "STOPPED"
-        assert body["autoStopDelay"] == round(settings.autoStopDelay)
+        assert body["autoStop"]["stopDelay"] == round(settings.autoStop.stopDelay)
 
 
 class TestKickPlayerAction:

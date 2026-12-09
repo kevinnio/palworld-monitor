@@ -23,7 +23,7 @@
                     <span id="serverStatusOff" class="status-off"{% if state != 'STOPPED' %} style="display: none;"{% endif %}>Offline</span>
                     <span id="serverStateText" class="status-transitional"{% if state not in ('STARTING', 'STOPPING') %} style="display: none;"{% endif %}>{{ state|capitalize }}</span>
                 </div>
-                {% if controlServerThroughWeb %}
+                {% if web.controlServer %}
                 <button id="onBtn" class="btn btn-primary" type="button" {% if state != 'STOPPED' %}style="display: none;"{% endif %}
                     onclick="handleServerAction('startServer', this)">{{ icon('power') }} <span class="btn-label">Start Server</span></button>
                 <button id="offBtn" class="btn hero-btn" type="button" {% if state != 'RUNNING' %}style="display: none;"{% endif %}
@@ -69,7 +69,7 @@
                 <dl class="station-list">
                     <div><dt>Live updates</dt><dd id="streamStatus" data-connection="pending" role="status">Connecting</dd></div>
                     <div><dt>Last updated</dt><dd id="lastUpdatedText">—</dd></div>
-                    {% if showServerIPAddress %}
+                    {% if web.showServerIP %}
                     <div>
                         <dt>Game address</dt>
                         <dd class="copyable-value">
@@ -91,11 +91,11 @@
                     onclick="handleServerAction('syncBans', this)">{{ icon('refresh') }} <span class="btn-label">Sync Bans</span></button>
                 {% endif %}
                 <div id="actionFeedback" class="action-feedback" role="status" aria-live="polite"></div>
-                {% if autoStopEnabled %}
+                {% if autoStop.enabled %}
                 {% set auto_stop_active = data.autoStopRemainingSeconds is defined and data.autoStopRemainingSeconds is not none %}
-                <p id="autoStopNotice" class="auto-stop" data-delay="{{ autoStopDelay }}"{% if auto_stop_active %} data-active="true"{% endif %}{% if state != 'RUNNING' %} style="display: none;"{% endif %}>
+                <p id="autoStopNotice" class="auto-stop" data-delay="{{ autoStop.stopDelay }}"{% if auto_stop_active %} data-active="true"{% endif %}{% if state != 'RUNNING' %} style="display: none;"{% endif %}>
                     {{ icon('timer') }}
-                    <span id="autoStopText">{% if auto_stop_active %}Auto-stopping in <strong id="ServerAutoOffTime">{{ data.autoStopRemainingSeconds | duration }}</strong> (no players online).{% else %}Auto-stop after <strong id="ServerAutoOffTime">{{ autoStopDelay | duration }}</strong> with no players online.{% endif %}</span>
+                    <span id="autoStopText">{% if auto_stop_active %}Auto-stopping in <strong id="ServerAutoOffTime">{{ data.autoStopRemainingSeconds | duration }}</strong> (no players online).{% else %}Auto-stop after <strong id="ServerAutoOffTime">{{ autoStop.stopDelay | duration }}</strong> with no players online.{% endif %}</span>
                 </p>
                 {% endif %}
                 <div class="bug-report-row">{{ report_bug_link(bug_report_url) }}</div>

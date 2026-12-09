@@ -1,6 +1,6 @@
 """Startup behavior for the feature flags.
 
-`main()` is the only place that reads `features.autoStart` and `web.enabled`, so
+`main()` is the only place that reads `autoStart.enabled` and `web.enabled`, so
 these tests run the real auto-start manager and record whether the app actually
 binds the game port.
 """
@@ -67,11 +67,11 @@ def startup(settings, tmp_path, monkeypatch):
     settings_path.write_text("", encoding="utf-8")
     # A port nobody is listening on, and an executable that exists: enough for
     # `main()` to validate, and the listener never fights a real server.
-    settings.palworldServerPort = _free_port()
+    settings.palserver.port = _free_port()
     server_exe = tmp_path / "PalServer.exe"
     server_exe.write_text("", encoding="utf-8")
-    settings.palworldServerExePath = str(server_exe)
-    settings.webServerPort = 8213
+    settings.palserver.exePath = str(server_exe)
+    settings.web.port = 8213
 
     fakes = SimpleNamespace(
         manager=MagicMock(),
@@ -90,7 +90,14 @@ def startup(settings, tmp_path, monkeypatch):
     monkeypatch.setattr(
         main_module,
         "parse_args",
-        lambda: SimpleNamespace(appDir=None, logDir=None, settings=None),
+        lambda: SimpleNamespace(
+            **{
+                "appDir": None,
+                "logging.dir": None,
+                "settings": None,
+                "palserver.useLGSM": False,
+            }
+        ),
     )
     monkeypatch.setattr(main_module, "settings", settings)
     monkeypatch.setattr(main_module, "EventBus", lambda: fakes.bus)
@@ -122,8 +129,8 @@ def startup(settings, tmp_path, monkeypatch):
 
 class TestAutoStartFlag:
     def test_disabled_never_listens_on_the_game_port(self, startup, settings):
-        """features.autoStart: false — no listener, so a connect attempt starts nothing."""
-        settings.autoStart = False
+        """autoStart.enabled: false — no listener, so a connect attempt starts nothing."""
+        settings.autoStart.enabled = False
 
         main_module.main()
 
@@ -131,7 +138,8 @@ class TestAutoStartFlag:
         startup.manager.find_process_identity.assert_not_called()
 
     def test_enabled_listens_when_no_server_process_exists(self, startup, settings):
-        settings.autoStart = True
+        """autoStart.enabled: true — the listener binds the game port."""
+        settings.autoStart.enabled = True
 
         main_module.main()
 
@@ -144,7 +152,7 @@ class TestAutoStartFlag:
 
     def test_enabled_does_not_bind_over_an_undiscovered_server(self, startup, settings):
         """A server main() cannot see yet owns the port; do not fight it."""
-        settings.autoStart = True
+        settings.autoStart.enabled = True
         startup.manager.find_process_identity.return_value = MagicMock()
 
         main_module.main()
@@ -158,7 +166,7 @@ class TestWebFlag:
         self, startup, settings, monkeypatch
     ):
         """web.enabled: false — no dashboard, but the process must not exit."""
-        settings.useWebServer = False
+        settings.web.enabled = False
         sleeps = []
 
         def stop_after_a_few_ticks(seconds):
@@ -176,7 +184,7 @@ class TestWebFlag:
         startup.controller.close.assert_called_once()
 
     def test_enabled_serves_the_dashboard(self, startup, settings):
-        settings.useWebServer = True
+        settings.web.enabled = True
 
         main_module.main()
 
@@ -187,16 +195,16 @@ class TestWebFlag:
 
 class TestUpdateCheckFlag:
     def test_enabled_calls_the_check_once(self, startup, settings):
-        """features.updateCheck: true — one release check, off the startup path."""
-        settings.updateCheck = True
+        """updateCheck.enabled: true — one release check, off the startup path."""
+        settings.updateCheck.enabled = True
 
         main_module.main()
 
         startup.update_check.assert_called_once()
 
     def test_disabled_never_calls_the_check(self, startup, settings):
-        """features.updateCheck: false — no release check at boot."""
-        settings.updateCheck = False
+        """updateCheck.enabled: false — no release check at boot."""
+        settings.updateCheck.enabled = False
 
         main_module.main()
 

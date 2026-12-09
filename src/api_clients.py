@@ -24,11 +24,11 @@ class RestClient:
     def __init__(self, settings):
         self._settings = settings
         self.base_url = (
-            f"http://{self._settings.palworldServerHost}"
-            f":{self._settings.palworldRESTPort}/v1/api"
+            f"http://{self._settings.palserver.host}"
+            f":{self._settings.palserver.restPort}/v1/api"
         )
         self.headers = {"Content-Type": "application/json"}
-        self.auth = HTTPBasicAuth("admin", self._settings.palworldServerAdminPassword)
+        self.auth = HTTPBasicAuth("admin", self._settings.palserver.adminPassword)
 
     def _make_get_request(self, endpoint, *, timeout=10):
         try:

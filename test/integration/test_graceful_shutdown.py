@@ -110,10 +110,10 @@ def restore_signal_handlers():
 @pytest.fixture
 def app(settings, tmp_path, monkeypatch):
     """What `run_app()` wires: a real controller on fakes, headless, no auto-start."""
-    settings.pollingRate = 0.01
-    settings.autoStop = False
-    settings.autoStart = False
-    settings.useWebServer = False
+    settings.palserver.pollingRate = 0.01
+    settings.autoStop.enabled = False
+    settings.autoStart.enabled = False
+    settings.web.enabled = False
 
     bus = EventBus()
     process_manager = FakeProcessManager()
@@ -171,7 +171,7 @@ class TestCloseSequenceRunsOnce:
         self, app, settings, monkeypatch, caplog
     ):
         """The dashboard ending is one exit; a signal arriving in that close does nothing."""
-        settings.useWebServer = True
+        settings.web.enabled = True
         identity = running_server(app.controller, app.process_manager)
         close_started = threading.Event()
         finish_close = threading.Event()
@@ -308,7 +308,7 @@ class TestStopSignalRunsTheCloseSequence:
         self, app, settings, monkeypatch
     ):
         """The signal handler only raises SystemExit; cleanup runs after the server unwinds."""
-        settings.useWebServer = True
+        settings.web.enabled = True
         events = []
 
         class RecordingDashboard:

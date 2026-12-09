@@ -87,7 +87,7 @@ class TestWebServerCommittedSnapshots:
         assert payload["data"] == updated
         assert payload["data"]["state"] == "RUNNING"
         assert payload["data"]["playerData"] == "ok"
-        assert payload["autoStopDelay"] == round(settings.autoStopDelay)
+        assert payload["autoStop"]["stopDelay"] == round(settings.autoStop.stopDelay)
 
     def test_json_state_reads_exactly_one_snapshot(self, settings):
         snapshot = make_snapshot(

@@ -36,7 +36,7 @@ class TestBanlistManager:
             native.parent.mkdir(parents=True)
             native.write_text("steam_123,UID123\n")
 
-        settings.palworldServerExePath = str(tmp_path / exe_dir / "PalServer.exe")
+        settings.palserver.exePath = str(tmp_path / exe_dir / "PalServer.exe")
         manager = BanlistManager(EventBus(), settings)
 
         assert manager.banlist_path == str(native)
@@ -45,7 +45,7 @@ class TestBanlistManager:
     def test_detects_lgsm_banlist_under_serverfiles(self, tmp_path, settings):
         serverfiles = tmp_path / "serverfiles/Pal/Binaries/Linux"
         serverfiles.mkdir(parents=True)
-        settings.palworldServerExePath = str(tmp_path / "pwserver")
+        settings.palserver.exePath = str(tmp_path / "pwserver")
 
         manager = BanlistManager(EventBus(), settings)
 
@@ -57,7 +57,7 @@ class TestBanlistManager:
         self, tmp_path, settings, monkeypatch
     ):
         monkeypatch.chdir(tmp_path)
-        settings.palworldServerExePath = "python"
+        settings.palserver.exePath = "python"
 
         manager = BanlistManager(EventBus(), settings)
 
@@ -77,7 +77,7 @@ class TestBanlistManager:
         binaries = tmp_path / "Pal/Binaries/Win64"
         binaries.mkdir(parents=True)
         (binaries / "banlist.txt").write_text("steam_stale\n")
-        settings.palworldServerExePath = str(binaries / "PalServer.exe")
+        settings.palserver.exePath = str(binaries / "PalServer.exe")
 
         manager = BanlistManager(EventBus(), settings)
 
@@ -188,7 +188,7 @@ class TestBanlistManager:
         # Use a temporary directory for the server executable path
         temp_server_exe = os.path.join(temp_dir, "PalServer.exe")
 
-        settings.palworldServerExePath = temp_server_exe
+        settings.palserver.exePath = temp_server_exe
         manager = BanlistManager(settings=settings, bus=EventBus())
         # Test behavior: manager can read banlist (even if empty)
         banned_ids = manager.get_banned_players()
@@ -392,7 +392,7 @@ class TestBanlistManager:
         assert f"running as user '{getpass.getuser()}'" in warnings[0]
 
     def test_access_warnings_no_banlist_path(self, settings):
-        settings.palworldServerExePath = None
+        settings.palserver.exePath = None
 
         warnings = BanlistManager(EventBus(), settings).access_warnings()
 
@@ -406,8 +406,8 @@ class TestBanlistManager:
     def test_startup_warning_skipped_when_feature_disabled(
         self, tmp_path, settings, monkeypatch, caplog, web_enabled, player_tracking
     ):
-        settings.useWebServer = web_enabled
-        settings.enablePlayerTracking = player_tracking
+        settings.web.enabled = web_enabled
+        settings.playerTracking.enabled = player_tracking
         monkeypatch.setattr(
             BanlistManager, "access_warnings", lambda _self: ["banlist problem"]
         )
@@ -420,8 +420,8 @@ class TestBanlistManager:
     def test_startup_warning_logged_when_features_enabled(
         self, tmp_path, settings, monkeypatch, caplog
     ):
-        settings.useWebServer = True
-        settings.enablePlayerTracking = True
+        settings.web.enabled = True
+        settings.playerTracking.enabled = True
         monkeypatch.setattr(
             BanlistManager, "access_warnings", lambda _self: ["banlist problem"]
         )

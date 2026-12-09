@@ -32,7 +32,7 @@ const SERVER_BUSY_LABELS = { startServer: 'Starting…', stopServer: 'Stopping�
 const PLAYER_BUSY_LABELS = { Kick: 'Kicking…', Ban: 'Banning…', Unban: 'Unbanning…' };
 const COMPLETED_VERBS = { Kick: 'kicked', Ban: 'banned', Unban: 'unbanned' };
 
-function applySnapshot(data, autoStopDelay) {
+function applySnapshot(data, autoStop) {
     if (!data) return;
 
     const revision = typeof data.revision === 'number' ? data.revision : 0;
@@ -42,9 +42,10 @@ function applySnapshot(data, autoStopDelay) {
     latestSnapshot = data;
     snapshotReceivedAt = Date.now();
 
+    const stopDelay = autoStop && autoStop.stopDelay;
     const notice = byId('autoStopNotice');
-    if (notice && Number.isInteger(autoStopDelay)) {
-        notice.dataset.delay = String(autoStopDelay);
+    if (notice && Number.isInteger(stopDelay)) {
+        notice.dataset.delay = String(stopDelay);
     }
 
     updateServerStatusUI(data.state);
@@ -487,7 +488,7 @@ async function handleServerAction(action, button = null) {
         try {
             const result = await postAction('/action', { action });
             if (result) {
-                applySnapshot(result.data, result.autoStopDelay);
+                applySnapshot(result.data, result.autoStop);
                 if (result.message) {
                     setFeedback('actionFeedback', result.message, result.success ? 'success' : 'error');
                 }
@@ -540,7 +541,7 @@ async function handlePlayerAction(action, player, button = null) {
             const result = await postAction(`/${verb}`, { steam_id: player.steam_id });
             if (!result) return;
 
-            applySnapshot(result.data, result.autoStopDelay);
+            applySnapshot(result.data, result.autoStop);
             reportModerationResult(action, player, result);
         } catch (error) {
             console.error(`Could not ${verb} player:`, error);
@@ -585,7 +586,7 @@ function initLiveStream(streamStatus) {
     stream.onmessage = event => {
         try {
             const payload = JSON.parse(event.data);
-            applySnapshot(payload.data, payload.autoStopDelay);
+            applySnapshot(payload.data, payload.autoStop);
             if (streamStatus.dataset.connection !== 'live') {
                 streamStatus.dataset.connection = 'live';
                 streamStatus.textContent = 'Connected';

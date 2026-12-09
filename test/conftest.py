@@ -56,41 +56,41 @@ def cleanup_pid_files():
 def settings():
     """The settings instance the objects under test are constructed with.
 
-    A real ``Settings`` carrying the values the shared fixture set before. Nothing
-    patches a module-level settings: each test passes this instance to the
-    constructor of the object it exercises, so that object reads only the
-    instance it was given.
+    A real ``Settings`` carrying the values the shared fixture set before, written
+    through the same section paths the settings file uses. Nothing patches a
+    module-level settings: each test passes this instance to the constructor of
+    the object it exercises, so that object reads only the instance it was given.
     """
     from src.settings import Settings
 
     settings = Settings()
-    settings.palworldServerHost = "localhost"
-    settings.palworldServerPort = 8211
-    settings.palworldRESTPort = 8212
-    settings.palworldServerAdminPassword = "test_admin_password"
-    settings.palworldServerExePath = "/path/to/PalServer.exe"
-    settings.palworldMainProcessName = "PalServer-Win64-Shipping-Cmd.exe"
-    settings.palworldExeArguments = "-test-args"
-    settings.useWebServer = True
-    settings.webServerPort = 8213
-    settings.webUsername = "test_admin"
-    settings.webPassword = "test_web_password"
-    settings.sessionSecretKey = "test_secret_key_123456789012345678901234567890"
-    settings.sessionTimeout = 3600
-    settings.maxLoginAttempts = 5
-    settings.lockoutDuration = 300
-    settings.rateLimitEnabled = True
-    settings.rateLimitRequests = 100
-    settings.rateLimitWindow = 60
-    settings.autoStart = True
-    settings.autoStop = True
-    settings.autoStopDelay = 120
-    settings.updateCheck = False
-    settings.enablePlayerTracking = True
-    settings.pollingRate = 5
-    settings.controlServerThroughWeb = True
-    settings.showServerIPAddress = False
-    settings.firstPacketPattern = b"\x09\x08\x00"
+    settings.palserver.host = "localhost"
+    settings.palserver.port = 8211
+    settings.palserver.restPort = 8212
+    settings.palserver.adminPassword = "test_admin_password"
+    settings.palserver.exePath = "/path/to/PalServer.exe"
+    settings.palserver.exeArguments = "-test-args"
+    settings.palserver.pollingRate = 5
+    settings.web.enabled = True
+    settings.web.port = 8213
+    settings.web.username = "test_admin"
+    settings.web.password = "test_web_password"
+    settings.web.controlServer = True
+    settings.web.showServerIP = False
+    settings.security.sessionSecretKey = (
+        "test_secret_key_123456789012345678901234567890"
+    )
+    settings.security.sessionTimeout = 3600
+    settings.security.maxLoginAttempts = 5
+    settings.security.lockoutDuration = 300
+    settings.security.rateLimitEnabled = True
+    settings.security.rateLimitRequests = 100
+    settings.security.rateLimitWindow = 60
+    settings.autoStart.enabled = True
+    settings.autoStop.enabled = True
+    settings.autoStop.stopDelay = 120
+    settings.updateCheck.enabled = False
+    settings.playerTracking.enabled = True
     return settings
 
 
@@ -149,8 +149,8 @@ def auth_client(web_app_factory, settings):
     response = auth_client.post(
         "/login",
         data={
-            "username": settings.webUsername,
-            "password": settings.webPassword,
+            "username": settings.web.username,
+            "password": settings.web.password,
         },
         follow_redirects=False,
     )
