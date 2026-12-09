@@ -1,12 +1,11 @@
 from typing import List, Dict, Any, Optional
-import contextlib
 import copy
 import json
 import os
-import tempfile
 import time
 import threading
 import logging
+from src import atomic_write
 from src.events import EventBus, Event
 
 logger = logging.getLogger(__name__)
@@ -75,38 +74,22 @@ class PlayerManager:
         Callers pass a copy taken at commit time, so the file write blocks
         only the worker that asked for it - never a snapshot read.
 
-        The file is replaced whole: a temp file in the same folder, then
-        `os.replace`. A kill mid-write leaves the previous roster, not a
-        truncated file the next start would read as corrupt.
+        The file is replaced whole through `src/atomic_write.py`: a kill
+        mid-write leaves the previous roster, not a truncated file the next
+        start would read as corrupt. The temp file carries the roster's name
+        shape - `.players.json.<random>.tmp` - which a save-game scanner
+        ignores. A failed write is logged and leaves the file that is there.
         """
-        temp_path = None
         try:
-            directory = os.path.dirname(os.path.abspath(self.data_file))
-            os.makedirs(directory, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=directory,
+            os.makedirs(atomic_write.target_directory(self.data_file), exist_ok=True)
+            atomic_write.replace_json(
+                self.data_file,
+                {"version": self.version, "players": players},
                 prefix=f".{os.path.basename(self.data_file)}.",
                 suffix=".tmp",
-                delete=False,
-            ) as file:
-                temp_path = file.name
-                json.dump(
-                    {"version": self.version, "players": players},
-                    file,
-                    indent=2,
-                    ensure_ascii=False,
-                )
-
-            os.replace(temp_path, self.data_file)
-            temp_path = None
+            )
         except Exception as e:
             logger.error(f"Error saving player data: {e}")
-        finally:
-            if temp_path is not None:
-                with contextlib.suppress(OSError):
-                    os.unlink(temp_path)
 
     def _roster_snapshot_locked(self) -> Dict[str, Any]:
         """Copy of the tracked roster. Call with ``self._lock`` held."""
