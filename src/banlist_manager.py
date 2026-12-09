@@ -1,12 +1,11 @@
 from dataclasses import dataclass, field
 from typing import List, Optional
-import contextlib
 import os
 import logging
 import threading
-import tempfile
 import getpass
 from uuid import uuid4
+from src import atomic_write
 from src.events import EventBus, Event
 
 
@@ -265,6 +264,11 @@ class BanlistManager:
     def _write_verified(self, lines, restore=None) -> bool:
         """Replace the banlist with *lines*, then confirm the file holds them.
 
+        The file is replaced whole through `src/atomic_write.py`, so a failed
+        sync cannot truncate other bans. Reading the result back, and restoring
+        the previous content when that check fails, is this owner's layer on
+        top of the replacement: only this class writes the server's file.
+
         Args:
             lines: Exact lines the file must hold afterwards.
             restore: Content to write back when the replacement cannot be
@@ -274,28 +278,12 @@ class BanlistManager:
         Returns:
             True when the file reads back with the requested lines.
         """
-        directory = os.path.dirname(os.path.abspath(self.banlist_path))
-        os.makedirs(directory, exist_ok=True)
+        os.makedirs(atomic_write.target_directory(self.banlist_path), exist_ok=True)
 
-        temp_path = None
         try:
-            # Replace only after a complete write so a failed sync cannot truncate other bans.
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=directory,
-                delete=False,
-            ) as file:
-                temp_path = file.name
-                file.writelines(lines)
-
-            os.replace(temp_path, self.banlist_path)
-            temp_path = None
+            atomic_write.replace_text(self.banlist_path, lines)
         except Exception:
             logging.exception(f"Error writing banlist at {self.banlist_path}")
-            if temp_path is not None:
-                with contextlib.suppress(OSError):
-                    os.unlink(temp_path)
             return False
 
         try:
