@@ -168,6 +168,12 @@ class TestSupervisor:
         env.clock.advance(45)
         assert env.supervisor.get_snapshot()["autoStopRemainingSeconds"] == 75
 
+        # An unreadable roster clears the countdown: the server cannot confirm
+        # it is empty, so no stop is being counted down to.
+        env.supervisor.handle(RosterSample(generation, identity, 3, None))
+        assert env.supervisor.get_snapshot()["playerData"] == "unavailable"
+        assert env.supervisor.get_snapshot()["autoStopRemainingSeconds"] is None
+
         # A player joining cancels the countdown.
         env.supervisor.handle(
             RosterSample(generation, identity, 2, [["P1", "uid1", "111", "10"]])

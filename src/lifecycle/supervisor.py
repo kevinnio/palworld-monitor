@@ -114,9 +114,15 @@ class Supervisor:
         return max(0, round(self._auto_stop.deadline - self._clock()))
 
     def get_snapshot(self) -> dict:
-        """One consistent view of lifecycle, roster and server telemetry."""
-        # Read banlist.txt outside `_state_lock` so disk I/O or ban writes
-        # never block lifecycle state transitions or snapshot readers.
+        """Lifecycle, roster and telemetry read together, plus the ban file.
+
+        The ban list is read first, outside `_state_lock`. The ban owner holds
+        its own file lock for the length of a replace, and taking that lock while
+        holding the state lock would queue every snapshot reader behind a disk
+        write. The values below are read under the state lock, so lifecycle and
+        roster agree with each other; `banned_players` is the file as it was just
+        before that read.
+        """
         banned_players = list(self.banlist_manager.get_banned_players())
         with self._state_lock:
             return {
@@ -565,7 +571,10 @@ class Supervisor:
         )
 
     def _publish_status(self, state: str, generation: int):
-        # The ban list is a file read, so it happens before the lock.
+        # The ban list is a file read, and the ban owner holds its file lock for
+        # the length of a replace. Read it before `_state_lock` so no reader
+        # waits behind that write while holding the state lock; a slow write
+        # still delays this thread's next transition, which owns this read.
         banned_players = list(self.banlist_manager.get_banned_players())
         self._publish_outside_state_lock(
             Event.SERVER_STATUS,

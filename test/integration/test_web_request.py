@@ -230,6 +230,7 @@ class TestIndexPageRendering:
         settings.autoStop.enabled = enabled
         snapshot = dict(web_app_factory.palworld_controller.get_snapshot.return_value)
         snapshot["state"] = "RUNNING" if running else "STOPPED"
+        snapshot["playerData"] = "ok"
         web_app_factory.palworld_controller.get_snapshot.return_value = snapshot
         html = auth_client.get("/").get_data(as_text=True)
 
@@ -239,6 +240,23 @@ class TestIndexPageRendering:
                 "display: none;"
                 in html.split('id="autoStopNotice"', 1)[1].split(">", 1)[0]
             ) is not running
+
+    def test_auto_stop_notice_is_hidden_while_the_roster_is_unreadable(
+        self, auth_client, web_app_factory, settings
+    ):
+        """A countdown needs an empty roster it can confirm; without one, hide it."""
+        settings.autoStop.enabled = True
+        snapshot = dict(web_app_factory.palworld_controller.get_snapshot.return_value)
+        snapshot.update(
+            state="RUNNING", playerData="unavailable", autoStopRemainingSeconds=None
+        )
+        web_app_factory.palworld_controller.get_snapshot.return_value = snapshot
+
+        html = auth_client.get("/").get_data(as_text=True)
+
+        assert (
+            "display: none;" in html.split('id="autoStopNotice"', 1)[1].split(">", 1)[0]
+        )
 
     def test_index_page_renders_when_logged_in(self, auth_client):
         """GET / renders the dashboard with player data when authenticated."""

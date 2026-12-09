@@ -93,7 +93,8 @@
                 <div id="actionFeedback" class="action-feedback" role="status" aria-live="polite"></div>
                 {% if autoStop.enabled %}
                 {% set auto_stop_active = data.autoStopRemainingSeconds is defined and data.autoStopRemainingSeconds is not none %}
-                <p id="autoStopNotice" class="auto-stop" data-delay="{{ autoStop.stopDelay }}"{% if auto_stop_active %} data-active="true"{% endif %}{% if state != 'RUNNING' %} style="display: none;"{% endif %}>
+                {% set auto_stop_visible = state == 'RUNNING' and data.playerData == 'ok' %}
+                <p id="autoStopNotice" class="auto-stop" data-delay="{{ autoStop.stopDelay }}"{% if auto_stop_active %} data-active="true"{% endif %}{% if not auto_stop_visible %} style="display: none;"{% endif %}>
                     {{ icon('timer') }}
                     <span id="autoStopText">{% if auto_stop_active %}Auto-stopping in <strong id="ServerAutoOffTime">{{ data.autoStopRemainingSeconds | duration }}</strong> (no players online).{% else %}Auto-stop after <strong id="ServerAutoOffTime">{{ autoStop.stopDelay | duration }}</strong> with no players online.{% endif %}</span>
                 </p>

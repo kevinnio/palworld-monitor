@@ -89,7 +89,9 @@ function updateServerStatusUI(state) {
     setVisible('serverStatusOff', state === 'STOPPED');
     byId('serverStateText').textContent = state === 'STARTING' ? 'Starting' : 'Stopping';
     setVisible('serverStateText', state === 'STARTING' || state === 'STOPPING');
-    setVisible('autoStopNotice', state === 'RUNNING');
+    // The notice describes an empty server, which only a readable roster can
+    // confirm: with player data unavailable there is nothing to count down to.
+    setVisible('autoStopNotice', state === 'RUNNING' && latestSnapshot.playerData === 'ok');
     setVisible('offBtn', state === 'RUNNING');
     setVisible('onBtn', state === 'STOPPED');
 }
