@@ -170,6 +170,27 @@ if you want to keep logs longer, larger, or in a different folder.
 </details>
 
 <details>
+<summary>Server updates and rollback</summary>
+
+The monitor checks for PalServer build upgrades on a background timer (the
+newest build comes from Steam's build mirror, with a configured `steamcmd`
+as the fallback) and can apply them from the dashboard: the update runs
+`steamcmd +app_update 2394010` against the folder holding `PalServer`, only
+while the server is stopped, with live download progress on the dashboard.
+See the `serverUpdate.*` rows in the settings table above.
+
+SteamCMD has no "install build N" argument and only the `public` branch
+exists, so pinning a version is not a flag away: `download_depot 2394010
+<depot> <manifest>` plus a copy of the downloaded files is the only route
+back to an older build. The depot depends on the host: `2394011` for
+Windows, `2394012` for Linux. Note that restoring a whole install directory
+drags `Pal/Saved` back with it — a rollback overwrites the world files the
+server keeps writing there, so copy `Pal/Saved` out first if it must
+survive.
+
+</details>
+
+<details>
 <summary>LinuxGSM (LGSM) support</summary>
 
 If your server is managed by [LinuxGSM](https://linuxgsm.com/lgsm/pwserver/)

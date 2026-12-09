@@ -9,6 +9,10 @@ CI OS; ``launcher`` on ``run_server_update`` supplies that prefix.
 Markers read from the working directory:
 
 ``fail-update``       exit 1 after the first progress line
+``fail-disk-update``  a ``0x202`` code on stdout, then exit 0 (an exit code
+                      SteamCMD is not trusted for anyway)
+``repeat-update``     the same ``Update state`` line three times, then the
+                      success line — what a still download looks like
 ``gate-update``       print one progress line, then block until ``release``
                       appears (a stalled download that keeps reporting)
 ``silent-update``     exit 0 without printing anything
@@ -41,6 +45,21 @@ def main():
     if Path("silent-update").exists():
         return 0
 
+    if Path("fail-disk-update").exists():
+        print("Update state (0x202) writing manifest: Disk is write protected")
+        sys.stdout.flush()
+        return 0
+
+    if Path("repeat-update").exists():
+        line = (
+            "Update state (0x61) downloading, progress: 69.48 (3554921851 / 5116137685)"
+        )
+        for _ in range(3):
+            print(line)
+            sys.stdout.flush()
+        print("Success! App '2394010' fully installed.")
+        return 0
+
     if Path("gate-update").exists():
         print("Progress: 12.3% ( 100 MB / 1000 MB )")
         sys.stdout.flush()
@@ -49,6 +68,7 @@ def main():
             if Path("release").exists():
                 break
             time.sleep(0.05)
+        print("Success! App '2394010' fully installed.")
         return 0
 
     print("Verifying PalServer unpack files")

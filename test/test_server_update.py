@@ -313,6 +313,16 @@ class TestProgressParsing:
         assert record.phase == "validating"
         assert record.percent is None
 
+    def test_an_update_state_line_carries_the_percentage_and_raw_bytes(self):
+        record = parse_steamcmd_progress(
+            "Update state (0x61) downloading, progress: 69.48 (3554921851 / 5116137685)"
+        )
+        assert record is not None
+        assert record.phase == "downloading"
+        assert record.percent == pytest.approx(69.48)
+        assert record.bytes_done == 3554921851  # raw bytes, no unit
+        assert record.bytes_total == 5116137685
+
     @pytest.mark.parametrize(
         "line", ["", "Success! App '2394010' fully installed.", None, "12% of x"]
     )
@@ -381,6 +391,10 @@ class TestRunServerUpdate:
         argv = (tmp_path / "argv").read_text(encoding="utf-8")
         assert "+force_install_dir" in argv
         assert "2394010" in argv
+        # SteamCMD's exit codes are not trusted: the run is passed the
+        # headless flags, and success is confirmed by its output.
+        assert "@ShutdownOnFailedCommand" in argv
+        assert "@NoPromptForPassword" in argv
 
     def test_a_validation_attempt_passes_validate_to_the_binary(
         self, tmp_path, monkeypatch
@@ -406,7 +420,9 @@ class TestRunServerUpdate:
         assert ok is False
         assert "code 1" in error
 
-    def test_a_quiet_run_succeeds_without_progress(self, tmp_path, monkeypatch):
+    def test_a_quiet_run_is_a_failure_because_nothing_confirmed_it(
+        self, tmp_path, monkeypatch
+    ):
         monkeypatch.chdir(tmp_path)
         (tmp_path / "silent-update").touch()
         records = []
@@ -416,9 +432,57 @@ class TestRunServerUpdate:
             launcher=[sys.executable, str(STEAMCMD_STANDIN)],
             progress=records.append,
         )
+        assert ok is False
+        assert "did not confirm" in error
+        assert records == []
+
+    def test_a_clean_exit_without_a_success_line_is_a_failure(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "silent-update").touch()
+        ok, error = run_server_update(
+            str(STEAMCMD_STANDIN),
+            str(tmp_path),
+            launcher=[sys.executable, str(STEAMCMD_STANDIN)],
+        )
+        # Exit code 0 is not the confirmation; the success line is.
+        assert ok is False
+        assert "did not confirm" in error
+
+    def test_a_full_install_volume_is_named_from_steamcmd_codes(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "fail-disk-update").touch()
+        ok, error = run_server_update(
+            str(STEAMCMD_STANDIN),
+            str(tmp_path),
+            launcher=[sys.executable, str(STEAMCMD_STANDIN)],
+        )
+        assert ok is False
+        assert "install volume ran out of room" in error
+        assert "0x202" in error
+
+    def test_consecutive_identical_progress_lines_are_dropped(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "repeat-update").touch()
+        records = []
+        ok, error = run_server_update(
+            str(STEAMCMD_STANDIN),
+            str(tmp_path),
+            launcher=[sys.executable, str(STEAMCMD_STANDIN)],
+            progress=records.append,
+        )
         assert ok is True
         assert error is None
-        assert records == []
+        # Three identical ``Update state`` lines arrive as one record.
+        assert len(records) == 1
+        assert records[0].percent == 69.48
+        assert records[0].bytes_done == 3554921851
+        assert records[0].bytes_total == 5116137685
 
     def test_a_stalled_download_keeps_reporting_until_released(
         self, tmp_path, monkeypatch

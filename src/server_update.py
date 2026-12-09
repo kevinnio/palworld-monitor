@@ -36,6 +36,17 @@ MIRROR_TIMEOUT_SECONDS = 10.0
 # A steamcmd session is a full login plus the app-info dump.
 STEAMCMD_INFO_TIMEOUT_SECONDS = 120.0
 
+# SteamCMD's exit codes are historically unreliable, so a run counts as an
+# update only on the lines steamcmd itself confirms with.
+SUCCESS_MARKERS = (
+    f"Success! App '{STEAM_APP_ID}' fully installed.",
+    "already up to date.",
+)
+# Staging happens on the install volume: steamcmd's 0x202 (and 0x602/0x606
+# for write failures) mean the volume ran out of room, not that the update
+# is broken. Named instead of pre-checked against free space.
+DISK_SPACE_CODES = ("0x202", "0x602", "0x606")
+
 # The three verdicts a build check can produce, plus "unknown" for a check
 # that resolved nothing at all (never checked yet, or every source failed).
 VERDICT_UNKNOWN = "unknown"
@@ -377,12 +388,17 @@ def run_server_update(
 ):
     """Download (and optionally verify) the current PalServer build.
 
-    Runs ``steamcmd +login anonymous +force_install_dir <dir> +app_update
-    <appid> [validate] +quit`` and parses progress from its output, feeding
-    every record to *progress*. *launcher* overrides the command prefix (the
-    test stand-in runs under ``sys.executable``). Returns
-    ``(ok, error)``: a non-zero exit or an unstartable binary is a reported
-    failure, never an exception.
+    Runs ``steamcmd @ShutdownOnFailedCommand 1 @NoPromptForPassword 1
+    +login anonymous +force_install_dir <dir> +app_update <appid> [validate]
+    +quit`` and parses progress from its output, feeding every record to
+    *progress*. SteamCMD's exit codes are historically unreliable, so a run
+    counts as an update only when the output confirms it — a success line,
+    whatever the process exited with; everything else is a failure with a
+    reason, including a full install volume named from steamcmd's own codes.
+    Consecutive duplicate progress records are dropped, the way a LinuxGSM
+    filter drops them before logging. *launcher* overrides the command prefix
+    (the test stand-in runs under ``sys.executable``). Returns ``(ok,
+    error)``: a failure is always reported, never raised.
     """
     executable = shutil.which(steamcmd_path) or steamcmd_path
     if not executable or not os.path.isfile(executable):
@@ -390,6 +406,10 @@ def run_server_update(
 
     command = list(launcher) if launcher else [executable]
     command += [
+        "@ShutdownOnFailedCommand",
+        "1",
+        "@NoPromptForPassword",
+        "1",
         "+login",
         "anonymous",
         "+force_install_dir",
@@ -409,16 +429,29 @@ def run_server_update(
             text=True,
             encoding="utf-8",
             errors="replace",
+            bufsize=1,  # line buffered: the bar tracks the download, not clumps
         )
     except OSError as exc:
         return False, f"steamcmd could not be started: {exc}"
 
     if on_process is not None:
         on_process(process)
+    confirmed = False
+    disk_code = None
+    last_record = None
     try:
         for line in process.stdout:
+            if not confirmed and any(marker in line for marker in SUCCESS_MARKERS):
+                confirmed = True
+            if disk_code is None:
+                disk_code = next(
+                    (code for code in DISK_SPACE_CODES if code in line), None
+                )
             record = parse_steamcmd_progress(line)
-            if record is not None and progress is not None:
+            if record is None or record == last_record:
+                continue  # a still download repeats identical lines
+            last_record = record
+            if progress is not None:
                 progress(record)
         returncode = process.wait()
     finally:
@@ -426,12 +459,19 @@ def run_server_update(
             if stream is not None:
                 stream.close()
 
+    if confirmed:
+        return True, None
+    if disk_code is not None:
+        return False, f"the install volume ran out of room (steamcmd {disk_code})"
     if returncode != 0:
         return False, f"steamcmd exited with code {returncode}"
-    return True, None
+    return False, "steamcmd did not confirm the update"
 
 
 _PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+# The LGSM-style line: ``Update state (0x61) downloading, progress: 69.48
+# (3554921851 / 5116137685)`` — a bare percentage value with raw byte counts.
+_PROGRESS_VALUE = re.compile(r"progress:\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
 _TRANSFERRED = re.compile(
     r"([\d.,]+)\s*(B|KB|MB|GB|TB)?\s*/\s*([\d.,]+)\s*(B|KB|MB|GB|TB)?"
 )
@@ -439,21 +479,26 @@ _UNIT_BYTES = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
 
 
 def _to_bytes(number, unit):
-    """A steamcmd byte count (default MB) as whole bytes, or None."""
+    """A steamcmd byte count as whole bytes, or None.
+
+    An explicit unit converts; a bare number is a raw byte count, the way
+    the ``Update state`` progress lines carry them.
+    """
     try:
         value = float(number.replace(",", ""))
     except ValueError:
         return None
-    return int(value * _UNIT_BYTES.get(unit or "MB", 1024**2))
+    return int(value * _UNIT_BYTES.get(unit, 1))
 
 
 def parse_steamcmd_progress(line):
     """One progress record from a steamcmd output line, or None.
 
     Recognises the shapes steamcmd prints while downloading — a percentage
-    with a transferred/total byte count, or a bare percentage — and the
-    ``Verifying`` line a validation pass prints. Any other line is not
-    progress.
+    with a transferred/total byte count (``Progress: 12.3% ( 100 MB /
+    1000 MB )``), the ``Update state`` line (``… progress: 69.48 (3554921851
+    / 5116137685)``), a bare percentage — and the ``Verifying`` line a
+    validation pass prints. Any other line is not progress.
     """
     if not isinstance(line, str):
         return None
@@ -463,7 +508,9 @@ def parse_steamcmd_progress(line):
         )
     # A percentage is progress only on the lines steamcmd prints progress
     # on; a stray number followed by % elsewhere in the log is not one.
-    percent_match = _PERCENT.search(line) if "progress" in line.lower() else None
+    if "progress" not in line.lower():
+        return None
+    percent_match = _PERCENT.search(line) or _PROGRESS_VALUE.search(line)
     if percent_match is None:
         return None
     done = total = None
