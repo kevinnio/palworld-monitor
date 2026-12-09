@@ -27,71 +27,7 @@ from src.lifecycle.messages import (
 )
 from src.lifecycle.supervisor import Supervisor
 from src.player_manager import PlayerManager
-
-
-class FakeClock:
-    def __init__(self, now=1000.0):
-        self.now = now
-
-    def __call__(self):
-        return self.now
-
-    def advance(self, seconds):
-        self.now += seconds
-
-
-class FakeProcessManager:
-    def __init__(self):
-        self.identity = None
-        self.alive = set()
-        self.found = None
-        self.launch_identity = None
-        self.launch_calls = []
-        self.terminate_calls = []
-
-    @property
-    def tracked_identity(self):
-        return self.identity
-
-    def set_known_identity(self, identity):
-        self.identity = identity
-
-    def clear_identity(self, expected):
-        if self.identity is None or expected is None:
-            return False
-        if not self.identity.matches(expected):
-            return False
-        self.identity = None
-        return True
-
-    def identity_is_running(self, identity):
-        return identity is not None and identity.pid in self.alive
-
-    def find_process_identity(self, name):
-        return self.found
-
-    def observe(self):
-        return ProcessSnapshot(
-            tracked=self.identity,
-            tracked_running=self.identity_is_running(self.identity),
-            found=self.found,
-        )
-
-    def launch_process(self, exe_path, exe_args):
-        self.launch_calls.append((exe_path, exe_args))
-        self.identity = self.launch_identity
-        if self.identity is not None:
-            self.alive.add(self.identity.pid)
-            self.found = self.identity
-        return self.identity
-
-    def terminate_process(self, expected):
-        self.terminate_calls.append(expected)
-        if self.identity is not None and self.identity.matches(expected):
-            self.alive.discard(self.identity.pid)
-            self.clear_identity(self.identity)
-            self.found = None
-        return True
+from test.support import FakeClock, FakeProcessManager
 
 
 @pytest.fixture

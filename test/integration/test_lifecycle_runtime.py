@@ -18,43 +18,13 @@ from src.lifecycle.messages import (
 from src.lifecycle.runtime import LifecycleRuntime
 from src.lifecycle.supervisor import Supervisor
 from src.player_manager import PlayerManager
-from test.support import wait_until
-from test.test_lifecycle_supervisor import FakeClock, FakeProcessManager
-
-CONTROLLER_THREAD_NAMES = {
-    "palworld-lifecycle",
-    "palworld-detection",
-    "palworld-poll",
-    "palworld-process",
-}
-
-
-class FakeClient:
-    def __init__(self):
-        self.players = []
-        self.available = True
-        self.block = None
-        self.entered = threading.Event()
-        self.calls = 0
-
-    def get_player_names(self):
-        self.calls += 1
-        self.entered.set()
-        players = [list(player) for player in self.players]
-        if self.block is not None:
-            self.block.wait(5)
-        if not self.available:
-            return None
-        return players
-
-    def kick_player(self, player):
-        return True
-
-    def ban_player(self, player):
-        return True
-
-    def unban_player(self, player):
-        return True
+from test.support import (
+    CONTROLLER_THREAD_NAMES,
+    FakeClient,
+    FakeClock,
+    FakeProcessManager,
+    wait_until,
+)
 
 
 @pytest.fixture

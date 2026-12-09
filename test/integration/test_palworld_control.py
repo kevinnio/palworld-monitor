@@ -12,128 +12,13 @@ from src.events import Event, EventBus
 from src.lifecycle.messages import LifecycleState, ProcessIdentity, ProcessSnapshot
 from src.palworld_control import PalWorldController
 from src.player_manager import PlayerManager
-from test.support import wait_until
-
-
-class FakeClock:
-    def __init__(self, now=1000.0):
-        self.now = now
-
-    def __call__(self):
-        return self.now
-
-    def advance(self, seconds):
-        self.now += seconds
-
-
-class FakeProcessManager:
-    def __init__(self):
-        self.identity = None
-        self.alive = set()
-        self.found = None
-        self.launch_identity = None
-        self.launch_block = None
-        self.terminate_block = None
-        self.terminate_entered = threading.Event()
-        self.terminate_result = True
-        self.terminate_mutates = True
-        self.launch_calls = []
-        self.terminate_calls = []
-        self.closed = False
-        self.observe_gate = None
-        self.observe_entered = threading.Event()
-        self.gated_snapshot = None
-
-    @property
-    def tracked_identity(self):
-        return self.identity
-
-    def set_known_identity(self, identity):
-        self.identity = identity
-
-    def clear_identity(self, expected):
-        if self.identity is None or expected is None:
-            return False
-        if not self.identity.matches(expected):
-            return False
-        self.identity = None
-        return True
-
-    def identity_is_running(self, identity):
-        return identity is not None and identity.pid in self.alive
-
-    def find_process_identity(self, name):
-        return self.found
-
-    def observe(self):
-        if self.observe_gate is not None:
-            gate = self.observe_gate
-            self.observe_gate = None
-            self.observe_entered.set()
-            gate.wait(5)
-            return self.gated_snapshot
-        return ProcessSnapshot(
-            tracked=self.identity,
-            tracked_running=self.identity_is_running(self.identity),
-            found=self.found,
-        )
-
-    def launch_process(self, exe_path, exe_args):
-        self.launch_calls.append((exe_path, exe_args))
-        if self.launch_block is not None:
-            self.launch_block.wait(5)
-        if self.launch_identity is None:
-            return None
-        self.identity = self.launch_identity
-        self.alive.add(self.identity.pid)
-        self.found = self.identity
-        return self.identity
-
-    def terminate_process(self, expected):
-        self.terminate_calls.append(expected)
-        if self.terminate_block is not None:
-            self.terminate_entered.set()
-            self.terminate_block.wait(5)
-        if self.terminate_result is not True:
-            return self.terminate_result
-        if self.terminate_mutates:
-            if self.identity is None or not self.identity.matches(expected):
-                return False
-            self.alive.discard(self.identity.pid)
-            self.clear_identity(self.identity)
-            self.found = None
-        return True
-
-    def close(self):
-        self.closed = True
-
-
-class FakeClient:
-    def __init__(self):
-        self.players = []
-        self.available = True
-        self.block = None
-        self.entered = threading.Event()
-        self.calls = 0
-
-    def get_player_names(self):
-        self.calls += 1
-        self.entered.set()
-        players = [list(player) for player in self.players]
-        if self.block is not None:
-            self.block.wait(5)
-        if not self.available:
-            return None
-        return players
-
-    def kick_player(self, player):
-        return True
-
-    def ban_player(self, player):
-        return True
-
-    def unban_player(self, player):
-        return True
+from test.support import (
+    CONTROLLER_THREAD_NAMES,
+    FakeClient,
+    FakeClock,
+    FakeProcessManager,
+    wait_until,
+)
 
 
 class Harness:
@@ -182,14 +67,6 @@ class Harness:
 
     def events_of(self, event_type):
         return [data for kind, data in self.events if kind == event_type]
-
-
-CONTROLLER_THREAD_NAMES = {
-    "palworld-lifecycle",
-    "palworld-detection",
-    "palworld-poll",
-    "palworld-process",
-}
 
 
 @pytest.fixture
