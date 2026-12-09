@@ -611,6 +611,61 @@ class TestBanOwnershipAndReconciliation:
         assert path.read_text() == self.NATIVE + "steam_789\n"
         assert events == [("added", "steam_789")]
 
+    def test_ban_keeps_a_line_the_server_appended_before_the_write(
+        self, tmp_path, settings
+    ):
+        """PalServer writes this file too; an in-game ban must survive our replace."""
+        server = FakeBanServer(banned=["steam_123"])
+        manager, path = self.managed(tmp_path, server, settings)
+        from_server = self.NATIVE + "steam_777\n"
+
+        with patch.object(
+            manager,
+            "_read_lines",
+            side_effect=[
+                self.NATIVE.splitlines(keepends=True),
+                from_server.splitlines(keepends=True),
+                (from_server + "steam_789\n").splitlines(keepends=True),
+            ],
+        ):
+            assert manager.ban("steam_789") is True
+
+        assert path.read_text() == from_server + "steam_789\n"
+
+    def test_an_unverifiable_ban_write_restores_the_file_and_publishes_nothing(
+        self, tmp_path, settings
+    ):
+        """A ban whose write cannot be confirmed is a failure, not a silent ban."""
+        server = FakeBanServer(banned=["steam_123"])
+        manager, path = self.managed(tmp_path, server, settings)
+        events = self.recorded(manager)
+        native = self.NATIVE.splitlines(keepends=True)
+
+        with patch.object(
+            manager,
+            "_read_lines",
+            side_effect=[native, native, ["stale\n"], native],
+        ):
+            assert manager.ban("steam_789") is False
+
+        assert path.read_text() == self.NATIVE
+        assert events == []
+
+    def test_a_ban_whose_folder_cannot_be_created_reports_failure(
+        self, tmp_path, settings, monkeypatch
+    ):
+        """A storage failure is the dashboard's inline error, never a Flask 500."""
+        server = FakeBanServer(banned=["steam_123"])
+        manager, path = self.managed(tmp_path, server, settings)
+
+        def refuse(*_args, **_kwargs):
+            raise PermissionError("folder denied")
+
+        monkeypatch.setattr("src.banlist_manager.os.makedirs", refuse)
+
+        assert manager.ban("steam_789") is False
+        assert path.read_text() == self.NATIVE
+
     def test_refused_server_ban_writes_nothing(self, tmp_path, settings):
         server = FakeBanServer(accepts=False)
         manager, path = self.managed(tmp_path, server, settings)

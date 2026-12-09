@@ -63,7 +63,7 @@ class BanlistManager:
     @property
     def can_sync_bans(self) -> bool:
         """Whether the configured REST client can report the server's ban list."""
-        return bool(getattr(self.client, "supports_ban_list", False))
+        return self.client is not None and bool(self.client.supports_ban_list)
 
     def _warn_if_unusable(self):
         """Log access problems when the player-tracking dashboard is enabled."""
@@ -266,8 +266,18 @@ class BanlistManager:
 
         The file is replaced whole through `src/atomic_write.py`, so a failed
         sync cannot truncate other bans. Reading the result back, and restoring
-        the previous content when that check fails, is this owner's layer on
-        top of the replacement: only this class writes the server's file.
+        the previous content when that check fails, is this owner's layer on top
+        of the replacement: only this class writes the server's file.
+
+        PalServer writes this same file. The lock this class takes covers its own
+        writers only, so a line the server appends between the caller's read and
+        this replacement is lost; `add_ban` re-reads under the lock immediately
+        before writing to keep that window to the write itself. Closing it
+        entirely would need a lock the server honours, which it does not offer.
+
+        Every failure of the write itself — including a folder that cannot be
+        created — is reported as False; nothing here raises to the caller, which
+        reaches this from a web request.
 
         Args:
             lines: Exact lines the file must hold afterwards.
@@ -278,9 +288,8 @@ class BanlistManager:
         Returns:
             True when the file reads back with the requested lines.
         """
-        os.makedirs(atomic_write.target_directory(self.banlist_path), exist_ok=True)
-
         try:
+            os.makedirs(atomic_write.target_directory(self.banlist_path), exist_ok=True)
             atomic_write.replace_text(self.banlist_path, lines)
         except Exception:
             logging.exception(f"Error writing banlist at {self.banlist_path}")
@@ -373,12 +382,21 @@ class BanlistManager:
                 logging.exception(f"Error adding ban for Steam ID {steam_id}")
                 return False
 
-            updated = list(lines)
+            try:
+                # PalServer writes this file too, so the entry is appended to
+                # what it holds now, not to the copy checked above: an in-game
+                # ban written in between survives this one.
+                current = self._read_lines()
+            except Exception:
+                logging.exception(f"Error adding ban for Steam ID {steam_id}")
+                return False
+
+            updated = list(current)
             if updated and not updated[-1].endswith("\n"):
                 updated[-1] = f"{updated[-1]}\n"
             updated.append(f"{steam_id}\n")
 
-            if not self._write_verified(updated, restore=lines):
+            if not self._write_verified(updated, restore=current):
                 return False
 
             logging.info(f"Successfully added ban for Steam ID: {steam_id}")
@@ -413,7 +431,16 @@ class BanlistManager:
                 logging.exception(f"Error removing ban for Steam ID {steam_id}")
                 return False
 
-            if not self._write_verified(remaining, restore=lines):
+            try:
+                # Re-read before replacing: every other entry in the file, which
+                # PalServer also appends to, is kept as it is now.
+                current = self._read_lines()
+            except Exception:
+                logging.exception(f"Error removing ban for Steam ID {steam_id}")
+                return False
+            remaining = [line for line in current if self._steam_id(line) != steam_id]
+
+            if not self._write_verified(remaining, restore=current):
                 return False
 
             logging.info(f"Successfully removed ban for Steam ID: {steam_id}")

@@ -16,8 +16,12 @@ logs a failure and keeps the file it wrote last.
 from typing import Any, Callable, Iterable
 import contextlib
 import json
+import logging
 import os
+import shutil
 import tempfile
+
+logger = logging.getLogger(__name__)
 
 
 def target_directory(path: str) -> str:
@@ -88,6 +92,13 @@ def _replace_whole(
     whatever ends the attempt - a failed write, a failed rename, or a process
     stopped in the middle of the write - so a failure leaves one file, the one
     the next reader opens.
+
+    A replacement keeps the target's permission bits and extended attributes
+    (on Linux, a group ACL) when the target already existed. Without that, the
+    temp file's creation mode becomes the file's: `tempfile` creates it `0600`,
+    so the server's own `banlist.txt` would come back readable by the monitor
+    account alone, and a PalServer running as another user could no longer
+    write it.
     """
     temp_path = None
     try:
@@ -102,9 +113,21 @@ def _replace_whole(
             temp_path = file.name
             write_content(file)
 
+        _copy_target_stat(path, temp_path)
         os.replace(temp_path, path)
         temp_path = None
     finally:
         if temp_path is not None:
             with contextlib.suppress(OSError):
                 os.unlink(temp_path)
+
+
+def _copy_target_stat(path: str, temp_path: str) -> None:
+    """Give *temp_path* the stat of the file it replaces, when there is one."""
+    if not os.path.exists(path):
+        return
+    try:
+        shutil.copystat(path, temp_path)
+    except OSError as exc:
+        # The write matters more than the metadata: report and carry on.
+        logger.debug(f"Could not copy the mode of {path} to its replacement: {exc}")

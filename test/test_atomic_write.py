@@ -121,6 +121,31 @@ class TestWholeReplacement:
             str(tmp_path / "data" / "players.json")
         ) == str(tmp_path / "data")
 
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="Windows keeps only the read-only bit"
+    )
+    def test_a_replacement_keeps_the_targets_permission_bits(self, tmp_path):
+        """`tempfile` creates 0600; the file it replaces must not narrow to that.
+
+        The server's own banlist may be group-writable for the account running
+        PalServer, and a replacement that dropped that would lock it out.
+        """
+        target = tmp_path / "banlist.txt"
+        target.write_text("steam_1\n", encoding="utf-8")
+        os.chmod(target, 0o664)
+
+        atomic_write.replace_text(str(target), ["steam_1\n", "steam_2\n"])
+
+        assert (os.stat(target).st_mode & 0o777) == 0o664
+
+    def test_a_replacement_of_a_new_file_uses_the_created_mode(self, tmp_path):
+        """With no target to copy from, the new file is just a new file."""
+        target = tmp_path / "banlist.txt"
+
+        atomic_write.replace_text(str(target), ["steam_1\n"])
+
+        assert target.read_text(encoding="utf-8") == "steam_1\n"
+
     def test_a_relative_path_resolves_against_the_working_directory(
         self, tmp_path, monkeypatch
     ):

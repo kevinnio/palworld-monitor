@@ -235,6 +235,21 @@ def test_dashboard_sync_reports_the_failure_and_keeps_the_file(
     assert path.read_text() == "steam_001\n"
 
 
+def test_dashboard_shows_sync_bans_for_a_client_that_can_list_bans(
+    rest_client, tmp_path, settings
+):
+    """The gate is the client's capability, not the start/stop control setting."""
+    client, _path = dashboard(rest_client, tmp_path, settings)
+
+    # The shipped REST client lists no bans, so nothing advertises the button.
+    assert b"syncBansBtn" not in client.get("/").data
+
+    rest_client.supports_ban_list = True
+    settings.web.controlServer = False
+
+    assert b'id="syncBansBtn"' in client.get("/").data
+
+
 def test_dashboard_shows_the_bans_the_owner_records(rest_client, tmp_path, settings):
     client, path = dashboard(rest_client, tmp_path, settings)
 

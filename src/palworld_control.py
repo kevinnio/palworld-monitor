@@ -93,7 +93,7 @@ class PalWorldController:
     @property
     def can_sync_bans(self) -> bool:
         """Whether the configured server client can report its ban list."""
-        return bool(getattr(self.banlist_manager, "can_sync_bans", False))
+        return self.banlist_manager.can_sync_bans
 
     def sync_bans(self):
         """Converge the server's banlist with the ban list the server reports."""
