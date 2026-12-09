@@ -173,25 +173,41 @@ class WebServer:
         snapshot["banned_players"] = list(snapshot.get("banned_players", []))
         return snapshot
 
-    def _cache_snapshot(self, snapshot: dict) -> dict:
-        """Keep the newest snapshot; equal revisions refresh ban data."""
-        if snapshot["revision"] >= self.snapshot.get("revision", 0):
+    def _accept_snapshot(self, snapshot: dict) -> tuple[bool, dict]:
+        """Apply the dashboard's one rule for which snapshot it keeps.
+
+        A read at or above the cached revision becomes the current snapshot —
+        an equal revision is how a ban change lands, since the server reports
+        no ban list of its own — and an older read leaves the newer snapshot
+        already cached in place. Every path serves from here, so a page load,
+        an action response and an SSE connection never answer with data older
+        than the newest snapshot the dashboard has accepted.
+
+        Callers hold ``self._lock``, the one lock for accepting and serving.
+
+        Returns:
+            (accepted, current): *accepted* is False only when the read was
+            older, so a notification has nothing new to broadcast; *current*
+            is the snapshot to serve, which is the accepted read or the
+            newer one already cached.
+        """
+        accepted = snapshot["revision"] >= self.snapshot.get("revision", 0)
+        if accepted:
             self.snapshot = snapshot
-        return snapshot
+        return accepted, self.snapshot
 
     def _refresh_snapshot(self) -> dict:
-        """Take one consistent snapshot and cache it for this notification."""
+        """Read the controller once and return the snapshot to serve."""
         with self._lock:
-            return self._cache_snapshot(self._read_snapshot())
+            return self._accept_snapshot(self._read_snapshot())[1]
 
     def _on_committed(self, data=None):
-        # Serialize refresh+broadcast so concurrent notifications and ban
+        # Serialize accept+broadcast so concurrent notifications and ban
         # request threads cannot emit snapshots out of revision order.
         with self._lock:
-            snapshot = self._read_snapshot()
-            if snapshot["revision"] < self.snapshot.get("revision", 0):
+            accepted, snapshot = self._accept_snapshot(self._read_snapshot())
+            if not accepted:
                 return
-            self.snapshot = snapshot
             self._broadcast_sse(self._payload(snapshot))
 
     def _payload(self, snapshot: dict) -> dict:
@@ -289,7 +305,7 @@ class WebServer:
         with self._lock:
             # Capture the initial snapshot before the queue can receive events,
             # all under the same lock as refresh/broadcast.
-            snapshot = self._cache_snapshot(self._read_snapshot())
+            snapshot = self._refresh_snapshot()
             with self._sse_lock:
                 self._sse_clients.append(q)
             initial_payload = self._payload(snapshot)
