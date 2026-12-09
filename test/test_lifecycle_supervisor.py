@@ -19,6 +19,10 @@ from src.lifecycle.messages import (
     ProcessSnapshot,
     RosterPersistRequest,
     RosterSample,
+    ServerUpdateCommand,
+    ServerUpdateProgress,
+    ServerUpdateResult,
+    SaveRequest,
     StartCommand,
     StopCommand,
     StopRequest,
@@ -548,3 +552,96 @@ class TestPublishOutsideStateLock:
 
         states = [state for state, is_held in observations if is_held]
         assert states == [], f"published while the state lock was held: {states}"
+
+
+class TestUpdateObservationsReturnWork:
+    """``handle()`` extends what a branch returned, so every branch returns a list.
+
+    A download sample and the run's result are the two observations that ask
+    for no outbound work; both used to fall off the end of their handler and
+    take ``handle()`` down with an ``AttributeError`` on ``None.extend``.
+    """
+
+    def _arm_a_running_update(self, env, settings):
+        settings.serverUpdate.steamcmdPath = "steamcmd"
+        command = ServerUpdateCommand()
+        requests = env.supervisor.handle(command)
+
+        assert command.ok is True
+        assert command.queued is False  # the server is stopped: it runs now
+        assert len(requests) == 1
+        return requests[0]
+
+    def test_a_download_sample_is_answered_with_a_list(self, env, settings):
+        request = self._arm_a_running_update(env, settings)
+
+        requests = env.supervisor.handle(
+            ServerUpdateProgress(request.generation, "downloading", 12.5, 100, 200)
+        )
+
+        assert requests == []
+        info = env.supervisor.get_snapshot()["serverUpdate"]
+        assert info["running"] is True
+        assert info["progress"]["percent"] == 12.5
+
+    def test_a_stale_download_sample_is_answered_with_a_list(self, env, settings):
+        request = self._arm_a_running_update(env, settings)
+
+        requests = env.supervisor.handle(
+            ServerUpdateProgress(request.generation + 7, "downloading", 12.5, 1, 2)
+        )
+
+        assert requests == []
+        assert env.supervisor.get_snapshot()["serverUpdate"]["progress"] is None
+
+    def test_the_result_of_a_download_is_answered_with_a_list(self, env, settings):
+        request = self._arm_a_running_update(env, settings)
+
+        requests = env.supervisor.handle(
+            ServerUpdateResult(request.generation, True, None)
+        )
+
+        assert requests == []
+        info = env.supervisor.get_snapshot()["serverUpdate"]
+        assert info["running"] is False
+        assert info["error"] is None
+
+    def test_a_failed_result_is_answered_with_a_list(self, env, settings):
+        request = self._arm_a_running_update(env, settings)
+
+        requests = env.supervisor.handle(
+            ServerUpdateResult(request.generation, False, "steamcmd exited with code 3")
+        )
+
+        assert requests == []
+        info = env.supervisor.get_snapshot()["serverUpdate"]
+        assert info["running"] is False
+        assert info["error"] == "steamcmd exited with code 3"
+
+    def test_the_stop_that_fires_a_queued_update_is_announced(self, env, settings):
+        """The queue turning into a download has to reach the dashboard.
+
+        Nothing else announces it until steamcmd's first progress record, which
+        a real run can hold back for the whole download.
+        """
+        settings.serverUpdate.steamcmdPath = "steamcmd"
+        start_running(env)
+        published = []
+        env.bus.subscribe(Event.SERVER_UPDATE, lambda data: published.append(data))
+
+        command = ServerUpdateCommand()
+        env.supervisor.handle(command)
+        assert command.queued is True
+
+        stop_requests = env.supervisor.handle(StopCommand())
+        assert any(isinstance(item, SaveRequest) for item in stop_requests)
+        stop = next(item for item in stop_requests if isinstance(item, StopRequest))
+        env.supervisor.handle(StopResult(stop.generation, stop.identity, True))
+
+        info = env.supervisor.get_snapshot()["serverUpdate"]
+        assert info["queued"] is False
+        assert info["running"] is True
+        # The announcement of the queueing press came first; the one that
+        # matters is the transition itself.
+        assert published[-1]["queued"] is False
+        assert published[-1]["running"] is True

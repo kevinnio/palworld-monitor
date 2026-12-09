@@ -263,9 +263,14 @@ class Supervisor:
         return [request] if request is not None else []
 
     def _handle_server_update_progress(self, sample: ServerUpdateProgress):
+        """Record one download sample; it asks for no outbound work.
+
+        Returns an empty list like every other branch of ``_dispatch_item``,
+        so ``handle()`` can extend its result whatever it dispatched.
+        """
         with self._state_lock:
             if sample.generation != self._generation or not self._update_running:
-                return
+                return []
             self._update_progress = {
                 "phase": sample.phase,
                 "percent": sample.percent,
@@ -273,6 +278,7 @@ class Supervisor:
                 "bytesTotal": sample.bytes_total,
             }
         self._publish_server_update()
+        return []
 
     def _handle_server_update_result(self, result: ServerUpdateResult):
         recheck = False
@@ -297,6 +303,7 @@ class Supervisor:
             # The installed build just changed: re-read it without waiting
             # out the check interval.
             self._update_applied_listener()
+        return []
 
     def _take_pending_update_locked(self) -> Optional[ServerUpdateRequest]:
         """Arm the queued update for the STOPPED state, at most once.
@@ -333,6 +340,11 @@ class Supervisor:
         if request is None:
             return []
         logging.info("The server is stopped; starting the queued build update")
+        # The queue turning into a download is a committed change like any
+        # other. Without this the dashboard keeps reading "queued" for as long
+        # as the download runs, because the first progress record — the next
+        # thing to announce it — only arrives when steamcmd speaks.
+        self._publish_server_update()
         return [request]
 
     # ------------------------------------------------------------------

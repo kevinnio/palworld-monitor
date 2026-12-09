@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.server_update import (
+    APP_MANIFEST_NAME,
     STEAMCMD_INFO_URL,
     ServerUpdateMonitor,
     ServerUpdateStatus,
@@ -205,6 +206,24 @@ class TestInstalledBuild:
 
     def test_an_empty_path_is_unknown(self):
         assert read_installed_build("") is None
+
+    def test_a_configured_install_dir_wins_over_the_executable_own_neighbourhood(
+        self, tmp_path
+    ):
+        exe = _install_steam_client_layout(tmp_path)  # a manifest two levels up
+        configured = tmp_path / "chosen" / "install"
+        (configured / "steamapps").mkdir(parents=True)
+        (configured / "steamapps" / APP_MANIFEST_NAME).write_text(
+            '"AppState"\n{\n\t"buildid"\t\t"12004871"\n}\n', encoding="utf-8"
+        )
+
+        assert read_installed_build(exe, str(configured)) == 12004871
+
+    def test_an_unconfigured_install_dir_changes_nothing(self, tmp_path):
+        exe = _install_steam_client_layout(tmp_path)
+
+        assert read_installed_build(exe, None) == 11823001
+        assert read_installed_build(exe, "   ") == 11823001
 
 
 # ----------------------------------------------------------------------
@@ -532,7 +551,9 @@ class TestRunServerUpdate:
 def _monitor_settings(check_interval=60):
     return SimpleNamespace(
         palserver=SimpleNamespace(exePath=""),
-        serverUpdate=SimpleNamespace(checkInterval=check_interval, steamcmdPath=""),
+        serverUpdate=SimpleNamespace(
+            checkInterval=check_interval, steamcmdPath="", installDir=""
+        ),
     )
 
 
@@ -547,6 +568,23 @@ class TestUpdateMonitor:
         status = monitor.check_now()
         assert status.latest_build == 12004871
         assert reports == [status]
+
+    def test_check_now_reads_the_installed_build_from_the_install_dir(self, tmp_path):
+        configured = tmp_path / "chosen" / "install"
+        (configured / "steamapps").mkdir(parents=True)
+        (configured / "steamapps" / APP_MANIFEST_NAME).write_text(
+            '"buildid"\t\t"12004871"\n', encoding="utf-8"
+        )
+        settings = _monitor_settings()
+        settings.palserver.exePath = str(tmp_path / "elsewhere" / "PalServer.exe")
+        settings.serverUpdate.installDir = str(configured)
+
+        status = ServerUpdateMonitor(
+            settings, lambda _status: None, get=_get(_mirror_payload())
+        ).check_now()
+
+        assert status.installed_build == 12004871
+        assert status.verdict == VERDICT_UP_TO_DATE
 
     def test_a_running_loop_reports_and_stops_on_command(self):
         reports = []

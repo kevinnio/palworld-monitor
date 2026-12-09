@@ -263,10 +263,14 @@ def _read_manifest_buildid(path):
     return None
 
 
-def _manifest_candidates(exe_path):
+def _manifest_candidates(exe_path, install_dir=None):
     """Where the appmanifest may live, closest to the server files first.
 
-    The roots ``setup_wizard._palserver_install_roots()`` knows, each with a
+    A configured ``serverUpdate.installDir`` comes first: it is the folder
+    ``+force_install_dir`` names, so the appmanifest steamcmd writes there is
+    the build that is installed, whatever the executable's own neighbourhood
+    holds. After that come the roots
+    ``setup_wizard._palserver_install_roots()`` knows, each with a
     ``steamapps`` folder beneath it (the LinuxGSM layout), and — for a
     Steam-client install such as ``...\\steamapps\\common\\PalServer\\PalServer.exe``
     — the ``steamapps`` folder found by walking up from the executable, which
@@ -277,6 +281,11 @@ def _manifest_candidates(exe_path):
     def add(path):
         if path not in candidates:
             candidates.append(path)
+
+    configured = (install_dir or "").strip()
+    if configured:
+        add(os.path.join(configured, APP_MANIFEST_NAME))
+        add(os.path.join(configured, "steamapps", APP_MANIFEST_NAME))
 
     for root in _palserver_install_roots(exe_path):
         add(os.path.join(root, APP_MANIFEST_NAME))
@@ -293,13 +302,15 @@ def _manifest_candidates(exe_path):
     return candidates
 
 
-def read_installed_build(exe_path):
+def read_installed_build(exe_path, install_dir=None):
     """The build the appmanifest reports, or None when it cannot be read.
 
     Unreadable stays unknown, never "up to date": a manifest that is missing
-    or malformed means the installed build cannot be confirmed.
+    or malformed means the installed build cannot be confirmed. *install_dir*
+    is the configured ``serverUpdate.installDir``, the folder an update writes
+    its own appmanifest into.
     """
-    for candidate in _manifest_candidates(exe_path):
+    for candidate in _manifest_candidates(exe_path, install_dir):
         buildid = _read_manifest_buildid(candidate)
         if buildid is not None:
             return buildid
@@ -328,19 +339,21 @@ def check_server_update(
     get=None,
     timeout=MIRROR_TIMEOUT_SECONDS,
     run=None,
+    install_dir=None,
 ):
     """One build check: the mirror first, steamcmd as the fallback.
 
     Never raises. ``check_failed`` is True when every source that ran
     resolved no latest build, so the dashboard can say the check failed
-    instead of claiming the server is up to date.
+    instead of claiming the server is up to date. *install_dir* is the
+    configured install folder, so an update applied there reads back.
     """
     latest = fetch_latest_build(get=get, timeout=timeout)
     check_failed = latest is None
     if latest is None and steamcmd_path and steamcmd_path.strip():
         latest = fetch_build_via_steamcmd(steamcmd_path, run=run)
         check_failed = latest is None
-    installed = read_installed_build(exe_path)
+    installed = read_installed_build(exe_path, install_dir)
     return ServerUpdateStatus(
         installed_build=installed,
         latest_build=latest,
@@ -578,6 +591,7 @@ class ServerUpdateMonitor:
             steamcmd_path=self._settings.serverUpdate.steamcmdPath,
             get=self._get,
             timeout=self._timeout,
+            install_dir=self._settings.serverUpdate.installDir,
         )
 
     def _run(self):
