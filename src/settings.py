@@ -352,9 +352,11 @@ class ServerUpdateSettings(Section):
         # Seconds between build checks on the background timer.
         Field("checkInterval", int, default=21600, minimum=60, maximum=604800),
         # Apply a detected update on the next stop instead of waiting for the
-        # Update server button. An update applied on a stop leaves the server
-        # down: auto-start brings it back on the next connection.
-        Field("autoUpdateOnStop", bool, default=True),
+        # Update server button — off by default: manual is the default
+        # behaviour, and the setting turns the automatic trigger on. An
+        # update applied on a stop leaves the server down: auto-start brings
+        # it back on the next connection.
+        Field("autoUpdateOnStop", bool, default=False),
         # The steamcmd binary, resolved like `palserver.exePath`: empty means
         # no fallback and no apply, a set path must exist.
         Field("steamcmdPath", str, default=""),

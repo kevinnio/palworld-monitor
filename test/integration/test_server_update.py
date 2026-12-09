@@ -120,8 +120,9 @@ class TestApplyingAnUpdate:
         assert "2394010" in argv
         assert "+login" in argv
         assert "validate" not in argv  # a first attempt does not verify
-        # One world save, once, before the download the update performs.
-        assert client.save_calls == 1
+        # No save: the server is already down, and the ordinary stop paths
+        # are covered as they are — the save is the update's own.
+        assert client.save_calls == 0
 
     def test_a_configured_install_dir_is_used_verbatim(self, update_env, settings):
         runtime, supervisor, _client, _pm, tmp_path = update_env
@@ -188,14 +189,21 @@ class TestApplyingAnUpdate:
         )
 
     def test_a_save_that_does_not_confirm_is_non_fatal(self, update_env):
-        runtime, supervisor, client, _pm, tmp_path = update_env
+        runtime, supervisor, client, pm, tmp_path = update_env
+        pm.launch_identity = ProcessIdentity(pid=4545, create_time=1.0)
+        assert runtime.submit_command(StartCommand()) is True
+        wait_until(lambda: supervisor.state == LifecycleState.RUNNING)
         client.save_confirmed = False
 
-        command = ServerUpdateCommand()
-        assert runtime.submit_command(command) is True
+        assert runtime.submit_command(ServerUpdateCommand()) is True
+        assert runtime.submit_command(StopCommand()) is True
+
+        wait_until(
+            lambda: (tmp_path / "argv").exists(), message="download never started"
+        )
         wait_until(lambda: not _update_info(supervisor)["running"])
         wait_until(lambda: _update_info(supervisor)["error"] is None)
-        assert client.save_calls == 1
+        assert client.save_calls == 1  # attempted while the server was up
         assert (tmp_path / "argv").exists()  # the download ran anyway
 
 
@@ -226,6 +234,42 @@ class TestTheUpdateQueue:
         wait_until(lambda: not _update_info(supervisor)["running"])
         wait_until(lambda: _update_info(supervisor)["error"] is None)
         assert "+app_update" in _argv_log(tmp_path)
+
+    def test_the_save_is_attempted_while_the_server_is_still_running(self, update_env):
+        runtime, supervisor, client, pm, tmp_path = update_env
+        pm.launch_identity = ProcessIdentity(pid=4444, create_time=1.0)
+        assert runtime.submit_command(StartCommand()) is True
+        wait_until(lambda: supervisor.state == LifecycleState.RUNNING)
+
+        # Record the order the process worker ran things in: the save must
+        # reach the still-up server before the stop takes REST down.
+        order = []
+        original_save = client.save_server
+
+        def save():
+            order.append("save")
+            return original_save()
+
+        original_terminate = pm.terminate_process
+
+        def terminate(identity):
+            order.append("stop")
+            return original_terminate(identity)
+
+        client.save_server = save
+        pm.terminate_process = terminate
+
+        assert runtime.submit_command(ServerUpdateCommand()) is True
+        assert _update_info(supervisor)["queued"] is True
+        assert runtime.submit_command(StopCommand()) is True
+
+        wait_until(
+            lambda: (tmp_path / "argv").exists(), message="queued update never ran"
+        )
+        wait_until(lambda: not _update_info(supervisor)["running"])
+        wait_until(lambda: _update_info(supervisor)["error"] is None)
+        assert order == ["save", "stop"]
+        assert client.save_calls == 1
 
     def test_an_update_applied_on_a_stop_does_not_start_the_server_again(
         self, update_env

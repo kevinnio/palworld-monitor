@@ -34,6 +34,7 @@ from src.lifecycle.messages import (
     ProcessSnapshot,
     RosterPersistRequest,
     RosterSample,
+    SaveRequest,
     ServerUpdateCommand,
     ServerUpdateProgress,
     ServerUpdateRequest,
@@ -475,13 +476,13 @@ class Supervisor:
         return [ProcessScanRequest(generation)]
 
     def _handle_stop_command(self, command: StopCommand) -> list:
+        requests = []
         with self._state_lock:
             if self._state != LifecycleState.RUNNING:
                 logging.warning(
                     "An attempt to stop the Palworld server was made, but it was not running."
                 )
                 command.result = False
-                request = None
             elif self._clock() - self.last_server_stopped_time < (
                 self.server_stopping_cooldown
             ):
@@ -489,34 +490,46 @@ class Supervisor:
                     "You attempted to restart the server too quickly after stopping it."
                 )
                 command.result = False
-                request = None
             else:
-                request = self._begin_stop_locked()
-                command.result = request is not None
-        if request is not None:
-            self._publish_lifecycle(LifecycleState.STOPPING, request.generation)
+                requests = self._begin_stop_locked()
+                command.result = bool(requests)
+        if requests:
+            self._publish_lifecycle(LifecycleState.STOPPING, requests[-1].generation)
         command.done.set()
-        return [request] if request is not None else []
+        return requests
 
-    def _begin_stop_locked(self) -> Optional[StopRequest]:
+    def _begin_stop_locked(self) -> list:
+        """The stop this state change requests, plus a world save first.
+
+        Both leave through the same dispatch order the process worker runs
+        them in, so a queued update gets its save while the server is still
+        up — the stop that follows takes REST (and the unsaved world) down.
+        """
         identity = self._identity
         if identity is None:
-            return None
+            return []
         self._state = LifecycleState.STOPPING
         self._auto_stop = auto_stop.cancelled(self._auto_stop)
         self._poll_due_at = None
         self._poll_inflight = False
         self._telemetry_due_at = None
         self._telemetry_seq += 1  # invalidate any request interrupted by this stop
-        return StopRequest(self._generation, identity)
+        requests = []
+        if self._update_queued:
+            logging.info(
+                "An update is queued; saving the world before the stop it follows"
+            )
+            requests.append(SaveRequest(self._generation))
+        requests.append(StopRequest(self._generation, identity))
+        return requests
 
     def _begin_stop(self) -> list:
         with self._state_lock:
-            request = self._begin_stop_locked()
-        if request is None:
+            requests = self._begin_stop_locked()
+        if not requests:
             return []
-        self._publish_lifecycle(LifecycleState.STOPPING, request.generation)
-        return [request]
+        self._publish_lifecycle(LifecycleState.STOPPING, requests[-1].generation)
+        return requests
 
     # ------------------------------------------------------------------
     # Observations

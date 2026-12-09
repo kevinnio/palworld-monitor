@@ -153,6 +153,18 @@ class ServerUpdateResult:
 
 
 @dataclass(frozen=True)
+class SaveRequest:
+    """Save the world once before a stop an update will follow.
+
+    Pocketpair documents no final save on shutdown, so the save has to be
+    issued while the server is still up — ahead of the stop request, not
+    after the commit, when REST is already gone.
+    """
+
+    generation: int
+
+
+@dataclass(frozen=True)
 class StopRequest:
     generation: int
     identity: ProcessIdentity

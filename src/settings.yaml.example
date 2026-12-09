@@ -77,9 +77,10 @@ serverUpdate:
   # Seconds between build checks on the background timer
   checkInterval: 21600
   # Apply a detected update on the next stop instead of waiting for the
-  # Update server button. An update applied on a stop leaves the server
-  # down; auto-start brings it back on the next connection.
-  autoUpdateOnStop: true
+  # Update server button. Off by default: manual is the default behaviour.
+  # An update applied on a stop leaves the server down; auto-start brings
+  # it back on the next connection.
+  autoUpdateOnStop: false
   # steamcmd binary used as the build-check fallback and to apply updates.
   # Empty means no fallback and no updates: a Steam-client install keeps its
   # server current through the Steam client itself.

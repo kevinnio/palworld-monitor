@@ -24,6 +24,7 @@ from src.lifecycle.messages import (
     ProcessSnapshot,
     RosterPersistRequest,
     RosterSample,
+    SaveRequest,
     ServerUpdateProgress,
     ServerUpdateRequest,
     ServerUpdateResult,
@@ -251,6 +252,7 @@ class LifecycleRuntime:
                 StopRequest,
                 ProcessScanRequest,
                 RosterPersistRequest,
+                SaveRequest,
                 ServerUpdateRequest,
             ),
         ):
@@ -307,6 +309,8 @@ class LifecycleRuntime:
                 self._run_process_scan(request)
             elif isinstance(request, RosterPersistRequest):
                 self._run_roster_write(request)
+            elif isinstance(request, SaveRequest):
+                self._run_save(request)
             elif isinstance(request, ServerUpdateRequest):
                 self._run_server_update(request)
             else:
@@ -357,8 +361,9 @@ class LifecycleRuntime:
 
         Progress records go back through the observations queue so the
         supervisor — the only writer of state — commits and publishes them.
+        The world save ran ahead of this, with the stop request that let the
+        update fire (see ``_run_save``).
         """
-        self._save_before_update()
 
         def report(record):
             self._observations.put(
@@ -393,13 +398,15 @@ class LifecycleRuntime:
             self._update_process = None
         self._observations.put(ServerUpdateResult(request.generation, ok, error))
 
-    def _save_before_update(self):
-        """One world save before the stop an update performs.
+    def _run_save(self, request: SaveRequest):
+        """One world save while the server is still up, ahead of its stop.
 
         Pocketpair documents no final save on shutdown, and the update is the
-        one place a lost world would be blamed on the monitor. The save is
-        only the update's own: a failure is non-fatal, the download carries
-        on, and the log names that the save did not confirm.
+        one place a lost world would be blamed on the monitor — so the save
+        rides the process worker's order in front of the stop request, while
+        REST can still confirm it. The save is only the update's own: a
+        failure is non-fatal, the download carries on, and the log names that
+        the save did not confirm.
         """
         try:
             confirmed = self.client.save_server()
