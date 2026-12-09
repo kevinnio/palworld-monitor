@@ -8,12 +8,16 @@ process scan, or the REST API: blocking work leaves as a request
 (``LaunchRequest``, ``StopRequest``, ``ProcessScanRequest``,
 ``RosterPersistRequest``) that the runtime runs on its worker, so a slow disk
 or a slow process scan never delays a snapshot read or a command.
+
+Every committed event leaves through ``_publish_outside_state_lock``, which
+builds the payload under the lock and publishes once the lock is released, so
+an event never goes out under it.
 """
 
 import logging
 import threading
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 from src.banlist_manager import BanlistManager
 from src.events import EventBus, Event
@@ -513,6 +517,35 @@ class Supervisor:
         self._revision += 1
         return self._revision
 
+    def _publish_outside_state_lock(
+        self,
+        event: str,
+        build_payload: Callable[[int], dict],
+        *,
+        after_unlock: Optional[Callable[[], None]] = None,
+    ) -> None:
+        """Publish one committed event, payload built under the state lock.
+
+        The revision is part of every payload, so it is taken in the same
+        locked section as the state it describes; the publish waits for that
+        lock to be released. A subscriber answers a committed event by taking
+        the state lock itself — the dashboard reads a snapshot, holding its own
+        broadcast lock while it does — so publishing under the lock deadlocks
+        the thread answering the event against the thread that published it.
+        Keeping the two operations in one function is what keeps that property
+        on a commit path nobody has written yet.
+
+        ``build_payload`` runs under the lock and receives the revision to
+        carry. ``after_unlock`` runs in the gap between the commit and the
+        announcement, for the one commit that releases a tracked process
+        identity before announcing the server is down.
+        """
+        with self._state_lock:
+            payload = build_payload(self._bump_revision_locked())
+        if after_unlock is not None:
+            after_unlock()
+        self.bus.publish(event, payload)
+
     def _roster_persist_request_locked(self, players: dict) -> RosterPersistRequest:
         """Request a deferred write of the roster as just committed.
 
@@ -522,26 +555,29 @@ class Supervisor:
         return RosterPersistRequest(self._generation, players)
 
     def _publish_lifecycle(self, state: str, generation: int):
-        with self._state_lock:
-            revision = self._bump_revision_locked()
-        self.bus.publish(
+        self._publish_outside_state_lock(
             Event.LIFECYCLE_CHANGED,
-            {"state": state, "generation": generation, "revision": revision},
+            lambda revision: {
+                "state": state,
+                "generation": generation,
+                "revision": revision,
+            },
         )
 
     def _publish_status(self, state: str, generation: int):
+        # The ban list is a file read, so it happens before the lock.
         banned_players = list(self.banlist_manager.get_banned_players())
-        with self._state_lock:
-            revision = self._bump_revision_locked()
-            payload = {
+        self._publish_outside_state_lock(
+            Event.SERVER_STATUS,
+            lambda revision: {
                 "revision": revision,
                 "state": state,
                 "playerData": self._player_data,
                 "playerCount": self.player_manager.get_player_count(),
                 "banned_players": banned_players,
                 "generation": generation,
-            }
-        self.bus.publish(Event.SERVER_STATUS, payload)
+            },
+        )
 
     def _reconcile_stopped(self) -> list:
         """Make the persisted roster consistent with a stopped server.
@@ -558,10 +594,9 @@ class Supervisor:
             )
             self._stopped_reconciled = True
             generation = self._generation
-            revision = self._bump_revision_locked()
-        self.bus.publish(
+        self._publish_outside_state_lock(
             Event.SERVER_STOPPED,
-            {
+            lambda revision: {
                 "revision": revision,
                 "pid": None,
                 "generation": generation,
@@ -589,10 +624,9 @@ class Supervisor:
             self._poll_due_at = self._clock()
             self._poll_inflight = False
             generation = self._generation
-            revision = self._bump_revision_locked()
-        self.bus.publish(
+        self._publish_outside_state_lock(
             Event.SERVER_STARTED,
-            {
+            lambda revision: {
                 "revision": revision,
                 "pid": identity.pid,
                 "generation": generation,
@@ -620,17 +654,20 @@ class Supervisor:
             self._uptime_seconds = None
             self._telemetry_due_at = None
             generation = self._generation
-            revision = self._bump_revision_locked()
-        if stopped is not None:
-            self.process_manager.clear_identity(stopped)
-        self.bus.publish(
+
+        def release_identity():
+            if stopped is not None:
+                self.process_manager.clear_identity(stopped)
+
+        self._publish_outside_state_lock(
             Event.SERVER_STOPPED,
-            {
+            lambda revision: {
                 "revision": revision,
                 "pid": stopped.pid if stopped is not None else None,
                 "generation": generation,
                 "state": LifecycleState.STOPPED,
             },
+            after_unlock=release_identity,
         )
         return [persist]
 
