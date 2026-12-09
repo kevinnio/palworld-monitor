@@ -115,3 +115,12 @@ class RestClient:
 
     def unban_player(self, player):
         return self._make_post_request("unban", {"userid": _extract_steam_id(player)})
+
+    def save_server(self) -> bool:
+        """Ask PalServer to write its world to disk now (REST ``/save``).
+
+        Only the update path calls it, once before the stop that lets an
+        update run: Pocketpair documents no final save on shutdown, and the
+        download is the one place a lost world would be blamed on the monitor.
+        """
+        return self._make_post_request("save")

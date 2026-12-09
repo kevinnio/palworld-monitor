@@ -67,3 +67,7 @@ class Event:
     PLAYER_LEFT = "PLAYER_LEFT"
     BAN_ADDED = "BAN_ADDED"
     BAN_REMOVED = "BAN_REMOVED"
+
+    # Committed PalServer build-check and update notifications: the status
+    # (verdict), the update queue (armed/fired/done), and download progress.
+    SERVER_UPDATE = "SERVER_UPDATE"

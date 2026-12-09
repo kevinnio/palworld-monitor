@@ -52,12 +52,26 @@ class AutoStartManager:
         self.bus.subscribe(Event.SERVER_STARTED, self.stop_listen_thread)
         self.bus.subscribe(Event.SERVER_STOPPED, self.listen_palworld_access)
         self.bus.subscribe(Event.LIFECYCLE_CHANGED, self._on_lifecycle_changed)
+        self.bus.subscribe(Event.SERVER_UPDATE, self._on_server_update)
         self._subscribed = True
 
     def _on_lifecycle_changed(self, data):
         if data.get("state") == LifecycleState.STARTING:
             # Release the game port before the server process starts.
             self.stop_listen_thread()
+
+    def _on_server_update(self, data):
+        # The update queue holds the game port for its whole life: a
+        # connecting player must not start the server mid-download. Once the
+        # queue is spent and the server is down, listening arms again, and
+        # auto-start brings the server back on the next connection.
+        if data.get("queued") or data.get("running"):
+            self.stop_listen_thread()
+        elif (
+            self.controller is not None
+            and self.controller.state == LifecycleState.STOPPED
+        ):
+            self.listen_palworld_access()
 
     def close(self):
         """Stop listening and unsubscribe from committed lifecycle events."""
@@ -66,6 +80,7 @@ class AutoStartManager:
             self.bus.unsubscribe(Event.SERVER_STARTED, self.stop_listen_thread)
             self.bus.unsubscribe(Event.SERVER_STOPPED, self.listen_palworld_access)
             self.bus.unsubscribe(Event.LIFECYCLE_CHANGED, self._on_lifecycle_changed)
+            self.bus.unsubscribe(Event.SERVER_UPDATE, self._on_server_update)
             self._subscribed = False
 
     @staticmethod

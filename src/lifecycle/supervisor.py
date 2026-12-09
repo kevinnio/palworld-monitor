@@ -34,6 +34,10 @@ from src.lifecycle.messages import (
     ProcessSnapshot,
     RosterPersistRequest,
     RosterSample,
+    ServerUpdateCommand,
+    ServerUpdateProgress,
+    ServerUpdateRequest,
+    ServerUpdateResult,
     StartCommand,
     StopCommand,
     StopRequest,
@@ -42,6 +46,11 @@ from src.lifecycle.messages import (
     TelemetrySample,
 )
 from src.player_manager import PlayerManager
+from src.server_update import (
+    ServerUpdateStatus,
+    VERDICT_UPDATE_AVAILABLE,
+    resolve_update_install_dir,
+)
 
 
 class Supervisor:
@@ -87,6 +96,18 @@ class Supervisor:
         self._server_version: Optional[str] = None
         self._server_name: Optional[str] = None
         self._uptime_seconds: Optional[int] = None
+
+        # PalServer build updates: the check status, the in-memory update
+        # queue (fired when the server reaches STOPPED, whoever stopped it),
+        # and the last run's progress, error and failure (which makes the next
+        # attempt verify the files). The queue does not survive a restart.
+        self._server_update_status = ServerUpdateStatus()
+        self._update_queued = False
+        self._update_running = False
+        self._update_progress: Optional[dict] = None
+        self._update_error: Optional[str] = None
+        self._update_last_failed = False
+        self._update_applied_listener: Optional[Callable] = None
 
     # ------------------------------------------------------------------
     # Public read access
@@ -136,17 +157,201 @@ class Supervisor:
                 "palServerVersion": self._server_version,
                 "uptimeSeconds": self._uptime_seconds,
                 "autoStopRemainingSeconds": self._auto_stop_remaining_locked(),
+                "serverUpdate": self._server_update_snapshot_locked(),
             }
+
+    def _server_update_snapshot_locked(self) -> dict:
+        """The build-check verdict, the update queue and the download progress."""
+        status = self._server_update_status
+        return {
+            "enabled": self._settings.serverUpdate.enabled,
+            "verdict": status.verdict,
+            "installedBuild": status.installed_build,
+            "latestBuild": status.latest_build,
+            "checkFailed": status.check_failed,
+            "offerUpdate": status.offer_update,
+            "queued": self._update_queued,
+            "running": self._update_running,
+            "progress": dict(self._update_progress) if self._update_progress else None,
+            "error": self._update_error,
+        }
+
+    # ------------------------------------------------------------------
+    # PalServer build updates
+    # ------------------------------------------------------------------
+
+    def set_server_update_status(self, status: ServerUpdateStatus):
+        """Record one build check and announce it, from the check's thread.
+
+        With `autoUpdateOnStop` on, a detected update arms the queue on its
+        own: it fires the next time the server reaches STOPPED — or right away
+        when the server is already stopped, which is the same moment of safety.
+        """
+        arm = False
+        with self._state_lock:
+            changed = status != self._server_update_status
+            self._server_update_status = status
+            arm = (
+                changed
+                and status.verdict == VERDICT_UPDATE_AVAILABLE
+                and self._settings.serverUpdate.enabled
+                and self._settings.serverUpdate.autoUpdateOnStop
+                and not self._update_queued
+                and not self._update_running
+            )
+            if arm:
+                self._update_queued = True
+        if not changed and not arm:
+            return
+        if arm:
+            logging.info(
+                "A PalServer build update was detected and queued; it runs when "
+                "the server next stops (the queue does not survive a restart)"
+            )
+        self._publish_server_update()
+
+    def set_update_applied_listener(self, listener: Optional[Callable]):
+        """Called (without the state lock) after an update was applied."""
+        with self._state_lock:
+            self._update_applied_listener = listener
+
+    def _publish_server_update(self):
+        self._publish_outside_state_lock(
+            Event.SERVER_UPDATE,
+            lambda revision: {
+                "revision": revision,
+                "queued": self._update_queued,
+                "running": self._update_running,
+            },
+        )
+
+    def _handle_server_update_command(self, command: ServerUpdateCommand):
+        """Accept an update request: run it now, queue it, or refuse it."""
+        request = None
+        with self._state_lock:
+            steamcmd_path = self._settings.serverUpdate.steamcmdPath
+            if not self._settings.serverUpdate.enabled:
+                command.ok = False
+                command.reason = "serverUpdate.enabled is off"
+                logging.warning("Server update requested while serverUpdate is off")
+            elif self._update_running:
+                command.ok = False
+                command.reason = "an update is already running"
+            elif self._update_queued:
+                command.ok = False
+                command.reason = "an update is already queued"
+            elif not steamcmd_path.strip():
+                command.ok = False
+                command.reason = "serverUpdate.steamcmdPath is not set"
+                logging.warning(
+                    "Server update requested without serverUpdate.steamcmdPath"
+                )
+            else:
+                self._update_queued = True
+                request = self._take_pending_update_locked()
+                command.ok = True
+                command.queued = request is None
+                if request is None:
+                    logging.info(
+                        "Server update queued; it runs when the server next "
+                        "stops (the queue does not survive a restart)"
+                    )
+        self._publish_server_update()
+        command.result = command.ok
+        command.done.set()
+        return [request] if request is not None else []
+
+    def _handle_server_update_progress(self, sample: ServerUpdateProgress):
+        with self._state_lock:
+            if sample.generation != self._generation or not self._update_running:
+                return
+            self._update_progress = {
+                "phase": sample.phase,
+                "percent": sample.percent,
+                "bytesDone": sample.bytes_done,
+                "bytesTotal": sample.bytes_total,
+            }
+        self._publish_server_update()
+
+    def _handle_server_update_result(self, result: ServerUpdateResult):
+        recheck = False
+        with self._state_lock:
+            self._update_running = False
+            self._update_queued = False
+            self._update_progress = None
+            if result.ok:
+                self._update_error = None
+                self._update_last_failed = False
+                recheck = self._update_applied_listener is not None
+            else:
+                self._update_error = result.error or "the update failed"
+                # A retry after a failure verifies the files steamcmd wrote.
+                self._update_last_failed = True
+        if result.ok:
+            logging.info("PalServer build update applied")
+        else:
+            logging.warning(f"PalServer build update failed: {result.error}")
+        self._publish_server_update()
+        if recheck:
+            # The installed build just changed: re-read it without waiting
+            # out the check interval.
+            self._update_applied_listener()
+
+    def _take_pending_update_locked(self) -> Optional[ServerUpdateRequest]:
+        """Arm the queued update for the STOPPED state, at most once.
+
+        Clears the queue flag when it takes the request, so a queued update
+        fires exactly once no matter who stopped the server — a manual stop,
+        auto-stop, or the return from a failed update.
+        """
+        if not self._update_queued or self._update_running:
+            return None
+        if self._state != LifecycleState.STOPPED:
+            return None
+        self._update_queued = False
+        self._update_running = True
+        update_settings = self._settings.serverUpdate
+        install_dir = (update_settings.installDir or "").strip()
+        return ServerUpdateRequest(
+            generation=self._generation,
+            # A configured install folder is used verbatim; the derivation
+            # from `palserver.exePath` only runs when none is set.
+            install_dir=install_dir
+            or resolve_update_install_dir(
+                self._settings.palserver.exePath,
+                use_lgsm=self._settings.palserver.useLGSM,
+            ),
+            steamcmd_path=update_settings.steamcmdPath,
+            validate=self._update_last_failed,
+        )
+
+    def _pending_update_requests(self) -> list:
+        """The queued update, when the state is STOPPED and one is armed."""
+        with self._state_lock:
+            request = self._take_pending_update_locked()
+        if request is None:
+            return []
+        logging.info("The server is stopped; starting the queued build update")
+        return [request]
 
     # ------------------------------------------------------------------
     # Synchronous message handling (lifecycle thread only)
     # ------------------------------------------------------------------
 
     def handle(self, item) -> list:
+        requests = self._dispatch_item(item)
+        # Every handled message re-checks the update queue: a queued update
+        # fires on the first pass that sees STOPPED, whoever committed it.
+        requests.extend(self._pending_update_requests())
+        return requests
+
+    def _dispatch_item(self, item) -> list:
         if isinstance(item, StartCommand):
             return self._handle_start_command(item)
         if isinstance(item, StopCommand):
             return self._handle_stop_command(item)
+        if isinstance(item, ServerUpdateCommand):
+            return self._handle_server_update_command(item)
         if isinstance(item, LaunchResult):
             return self._handle_launch_result(item)
         if isinstance(item, StopResult):
@@ -159,6 +364,10 @@ class Supervisor:
             return self._handle_roster_sample(item)
         if isinstance(item, TelemetrySample):
             return self._handle_telemetry_sample(item)
+        if isinstance(item, ServerUpdateProgress):
+            return self._handle_server_update_progress(item)
+        if isinstance(item, ServerUpdateResult):
+            return self._handle_server_update_result(item)
         logging.warning(f"Ignoring unknown lifecycle observation: {item!r}")
         return []
 

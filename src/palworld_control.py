@@ -4,10 +4,15 @@ import logging
 
 from src.banlist_manager import BanlistManager
 from src.events import EventBus
-from src.lifecycle.messages import StartCommand, StopCommand
+from src.lifecycle.messages import (
+    ServerUpdateCommand,
+    StartCommand,
+    StopCommand,
+)
 from src.lifecycle.runtime import LifecycleRuntime
 from src.lifecycle.supervisor import Supervisor
 from src.player_manager import PlayerManager
+from src.server_update import ServerUpdateRequestResult
 
 
 class PalWorldController:
@@ -29,6 +34,7 @@ class PalWorldController:
         self.player_manager = player_manager
         self.banlist_manager = banlist_manager
         self.bus = bus
+        self._update_monitor = None
         self._supervisor = Supervisor(
             process_manager=process_manager,
             player_manager=player_manager,
@@ -53,6 +59,8 @@ class PalWorldController:
 
     def close(self):
         """Stop the workers and release process resources. Idempotent."""
+        if self._update_monitor is not None:
+            self._update_monitor.stop()
         self._runtime.close()
 
     def start_server(self):
@@ -62,6 +70,28 @@ class PalWorldController:
     def stop_server(self):
         logging.info("Palworld server stop command received")
         return self._runtime.submit_command(StopCommand())
+
+    def set_server_update_monitor(self, monitor):
+        """Wire the build-check poller: its results and its post-apply recheck."""
+        self._update_monitor = monitor
+        self._supervisor.set_update_applied_listener(monitor.request_check)
+
+    def report_server_update_status(self, status):
+        """Record one build check from the poller's thread."""
+        self._supervisor.set_server_update_status(status)
+
+    def queue_server_update(self) -> ServerUpdateRequestResult:
+        """Ask for the build update: now when stopped, queued otherwise."""
+        logging.info("Palworld server update command received")
+        command = ServerUpdateCommand()
+        submitted = self._runtime.submit_command(command)
+        if not submitted and not command.done.is_set():
+            return ServerUpdateRequestResult(
+                ok=False, reason="the controller is not running"
+            )
+        return ServerUpdateRequestResult(
+            ok=command.ok, queued=command.queued, reason=command.reason
+        )
 
     @property
     def generation(self) -> int:

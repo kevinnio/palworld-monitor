@@ -1,0 +1,36 @@
+{
+    "response": {
+        "parameters": {
+            "appid": 2394010
+        }
+    },
+    "data": {
+        "2394010": {
+            "common": {
+                "name": "Palworld",
+                "appid": 2394010
+            },
+            "config": {
+                "oslist": "windows",
+                "installdir": "PalServer"
+            },
+            "depots": {
+                "2394010": {
+                    "encryptedmanifests": {},
+                    "config": {
+                        "oslist": "windows"
+                    }
+                },
+                "branches": {
+                    "public": {
+                        "buildid": "12004871",
+                        "timeupdated": "1735856976"
+                    },
+                    "test": {
+                        "buildid": "11823001"
+                    }
+                }
+            }
+        }
+    }
+}

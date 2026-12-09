@@ -118,6 +118,41 @@ class ProcessScanResult:
 
 
 @dataclass(frozen=True)
+class ServerUpdateRequest:
+    """Run the PalServer build update: steamcmd against one install dir.
+
+    Carries the generation it was armed under, the folder ``+force_install_dir``
+    points at, the steamcmd binary, and whether this attempt verifies the files
+    (a retry after a failure does, a first attempt does not).
+    """
+
+    generation: int
+    install_dir: str
+    steamcmd_path: str
+    validate: bool
+
+
+@dataclass(frozen=True)
+class ServerUpdateProgress:
+    """One progress record parsed from steamcmd's output."""
+
+    generation: int
+    phase: str
+    percent: Optional[float]
+    bytes_done: Optional[int]
+    bytes_total: Optional[int]
+
+
+@dataclass(frozen=True)
+class ServerUpdateResult:
+    """The outcome of an update run, tagged with the generation it started under."""
+
+    generation: int
+    ok: bool
+    error: Optional[str]
+
+
+@dataclass(frozen=True)
 class StopRequest:
     generation: int
     identity: ProcessIdentity
@@ -142,3 +177,17 @@ class StartCommand(Command):
 
 class StopCommand(Command):
     pass
+
+
+class ServerUpdateCommand(Command):
+    """Operator request: run the PalServer build update, now or on the next stop.
+
+    The supervisor fills *ok* and *queued* (and *reason* on a refusal) so the
+    web layer can report what happened without deciding anything itself.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.ok = False
+        self.queued = False
+        self.reason = None

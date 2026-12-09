@@ -102,6 +102,17 @@ Run these every QA pass. Expected results are requirements, not observations.
 | E48 | Game address hidden | Variant `web.showServerIP: false`; open the dashboard with the server running | Server details shows no game address and no copy control; the remaining rows render as before |
 | E49 | Roster after a restart with the server stopped | Run with players, stop the server, stop and start the monitor, open `/` | Players appear as offline with their last-seen time and no player is shown online; the server state is STOPPED and Start is offered |
 
+## Edge cases: PalServer build updates
+
+| ID | Scenario | Steps | Expected |
+|----|----------|-------|----------|
+| E52 | Build verdict on the dashboard | With `serverUpdate` enabled, open the dashboard while the check runs, with a newer build available, with the installed build unreadable, and with the network cut so every check fails | The card reads "Checking for updates…" until a check lands; a newer build shows `Build <latest> is available (installed <installed>)` with an Update Server button; an unreadable installed build still offers the button; a failed check says the check failed and never claims the server is up to date |
+| E53 | Update applied from a stopped server | With the server stopped and an update available, press Update Server; watch the card while the download runs | steamcmd runs on the monitor's process worker (no new thread); the progress bar shows percent and byte counts live over the stream; the server stays stopped through the whole download; a successful run is followed by a re-check that reports the new build and drops the button |
+| E54 | Update queued while the server runs | With players online, press Update Server, then let the server stop (auto-stop or manually) | The press is answered as queued and no download starts while running; the queued update fires when the server reaches STOPPED whoever stopped it; after the download the server stays down — auto-start brings it back on the next connection |
+| E55 | Auto-update on the next stop | With `serverUpdate.autoUpdateOnStop` on, let a check detect an update on a running server, then stop the server; repeat with the setting off | With the setting on, detection arms the queue and the update runs on the stop; the server is not started again afterwards. With the setting off, nothing is armed and the button waits for a press |
+| E56 | Auto-start released for the queue | Arm an update while the server is stopped and the auto-start listener is armed; a player attempts to connect during the queued/running window | The queue holds the game port for its whole life, so the connection does not start the server mid-download; once the queue is spent and the server is down the listener re-arms and the next connection starts the server |
+| E57 | Failure is explainable and retried with validation | Point `steamcmdPath` at a binary that fails (or drop the network mid-download), press Update Server, then press it again | The card keeps an error line naming the failure and the log warns; the retry runs steamcmd with `validate`; one world save is attempted before the download and its outcome is logged — a save that does not confirm does not stop the update |
+
 ## Required cleanup
 
 Run E16 after every QA pass, including failed or interrupted runs, using the
@@ -152,6 +163,7 @@ not replace the visible results and manual actions in the scenarios above.
 | E47, E50 | Unit `test/test_banlist_manager.py` and integration `test/integration/test_ban_state.py` for an unreadable server ban list writing nothing and reporting it, server-first ban and unban, an unverifiable write being restored, a ban keeping a line the server appended, a storage failure reported as `False`, and the Sync Bans button rendering for a capable client and not otherwise |
 | E48 | Integration `test/integration/test_web_request.py` renders the game address only when the setting is on; the hidden layout is checked in the browser |
 | E49 | Unit and integration startup reconciliation of a persisted roster with `STOPPED`; the restarted dashboard is checked in the browser |
+| E52–E57 | Unit `test/test_server_update.py` for the mirror, app_info and appmanifest parsers, the verdict rules, progress-line parsing, and the steamcmd stand-in runs (including a failed exit and a validation retry); integration `test/integration/test_server_update.py` for applying through the runtime worker, the queue-until-stop rule, `installDir` used verbatim, the non-fatal pre-update save, progress over SSE, the dashboard card renderings, and the auto-start release/re-arm |
 
 Test locations and commands:
 

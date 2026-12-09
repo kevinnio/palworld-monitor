@@ -128,6 +128,13 @@ def build_parser():
         default=None,
         help="Disable the startup check for a newer release",
     )
+    parser.add_argument(
+        "--no-server-update",
+        dest="serverUpdate.enabled",
+        action="store_false",
+        default=None,
+        help="Disable the PalServer build check and the update controls",
+    )
 
     # Logging
     parser.add_argument(

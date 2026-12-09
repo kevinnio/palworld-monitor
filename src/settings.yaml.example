@@ -70,6 +70,26 @@ updateCheck:
   enabled: true
 
 # ============================================================================
+# Server update: watch for PalServer build upgrades and apply them
+# ============================================================================
+serverUpdate:
+  enabled: true
+  # Seconds between build checks on the background timer
+  checkInterval: 21600
+  # Apply a detected update on the next stop instead of waiting for the
+  # Update server button. An update applied on a stop leaves the server
+  # down; auto-start brings it back on the next connection.
+  autoUpdateOnStop: true
+  # steamcmd binary used as the build-check fallback and to apply updates.
+  # Empty means no fallback and no updates: a Steam-client install keeps its
+  # server current through the Steam client itself.
+  steamcmdPath: ""
+  # The folder `+force_install_dir` names — the one holding PalServer. Empty
+  # derives it from palserver.exePath; a set value is used verbatim and must
+  # be an existing directory.
+  installDir: ""
+
+# ============================================================================
 # Security & Rate Limiting
 # ============================================================================
 security:

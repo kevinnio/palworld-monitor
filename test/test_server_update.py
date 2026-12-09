@@ -1,0 +1,517 @@
+"""Unit tests for PalServer build detection and updates.
+
+Detection is fixture-driven: the recorded mirror JSON, the app_info
+transcript and the appmanifest are the shapes the real sources emit, and the
+parsers are held to them. Applying is driven against a steamcmd stand-in
+run under ``sys.executable``, so the tests work on every CI OS.
+"""
+
+import json
+import shutil
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from src.server_update import (
+    STEAMCMD_INFO_URL,
+    ServerUpdateMonitor,
+    ServerUpdateStatus,
+    VERDICT_INSTALLED_UNKNOWN,
+    VERDICT_UPDATE_AVAILABLE,
+    VERDICT_UNKNOWN,
+    VERDICT_UP_TO_DATE,
+    check_server_update,
+    fetch_build_via_steamcmd,
+    fetch_latest_build,
+    parse_mirror_buildid,
+    parse_steamcmd_progress,
+    parse_steamcmd_transcript,
+    read_installed_build,
+    resolve_update_install_dir,
+    run_server_update,
+    update_verdict,
+)
+
+FIXTURES = Path(__file__).parent / "fixtures" / "server_update"
+STEAMCMD_STANDIN = Path(__file__).parent / "fixtures" / "steamcmd" / "steamcmd.py"
+
+
+def _mirror_payload():
+    with open(FIXTURES / "mirror_info.json", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+class _FakeResponse:
+    def __init__(self, payload=None, status_error=None):
+        self._payload = payload
+        self._status_error = status_error
+
+    def raise_for_status(self):
+        if self._status_error:
+            raise self._status_error
+
+    def json(self):
+        if self._payload is None:
+            raise ValueError("no json")
+        return self._payload
+
+
+def _get(payload=None, status_error=None, boom=False):
+    def get(url, timeout=None):
+        assert url == STEAMCMD_INFO_URL
+        if boom:
+            raise ConnectionError("offline")
+        return _FakeResponse(payload, status_error)
+
+    return get
+
+
+# ----------------------------------------------------------------------
+# Detection: the Steam mirror
+# ----------------------------------------------------------------------
+
+
+class TestMirrorBuildCheck:
+    def test_the_recorded_response_yields_the_public_buildid(self):
+        assert parse_mirror_buildid(_mirror_payload()) == 12004871
+
+    @pytest.mark.parametrize(
+        "payload",
+        [None, {}, {"data": None}, {"data": {}}, {"data": {"2394010": {}}}],
+    )
+    def test_every_malformed_shape_is_unknown(self, payload):
+        assert parse_mirror_buildid(payload) is None
+
+    def test_a_non_numeric_buildid_is_unknown(self):
+        payload = _mirror_payload()
+        payload["data"]["2394010"]["depots"]["branches"]["public"]["buildid"] = "abc"
+        assert parse_mirror_buildid(payload) is None
+
+    def test_the_fetch_returns_the_mirror_buildid(self):
+        assert fetch_latest_build(get=_get(_mirror_payload())) == 12004871
+
+    def test_an_http_error_resolves_to_unknown(self):
+        assert fetch_latest_build(get=_get(status_error=RuntimeError("500"))) is None
+
+    def test_a_body_that_is_not_json_resolves_to_unknown(self):
+        assert fetch_latest_build(get=_get()) is None
+
+    def test_a_network_failure_resolves_to_unknown(self):
+        assert fetch_latest_build(get=_get(boom=True)) is None
+
+
+# ----------------------------------------------------------------------
+# Detection: the steamcmd fallback
+# ----------------------------------------------------------------------
+
+
+class TestSteamcmdBuildCheck:
+    def test_the_recorded_transcript_yields_the_public_buildid(self):
+        with open(FIXTURES / "app_info.txt", encoding="utf-8") as handle:
+            text = handle.read()
+        assert parse_steamcmd_transcript(text) == 12004871
+
+    @pytest.mark.parametrize("text", ["", "garbage", None, "buildid 12345"])
+    def test_transcripts_without_a_public_branch_are_unknown(self, text):
+        assert parse_steamcmd_transcript(text) is None
+
+    def test_a_successful_session_yields_the_buildid(self):
+        with open(FIXTURES / "app_info.txt", encoding="utf-8") as handle:
+            text = handle.read()
+        run = lambda command, timeout: (0, text)  # noqa: E731
+        assert fetch_build_via_steamcmd(str(STEAMCMD_STANDIN), run=run) == 12004871
+
+    def test_a_failed_session_resolves_to_unknown(self):
+        run = lambda command, timeout: (1, "")  # noqa: E731
+        assert fetch_build_via_steamcmd(str(STEAMCMD_STANDIN), run=run) is None
+
+    def test_an_unstartable_binary_resolves_to_unknown(self):
+        def boom(command, timeout):
+            raise OSError("no such file")
+
+        assert fetch_build_via_steamcmd(str(STEAMCMD_STANDIN), run=boom) is None
+
+    def test_a_missing_binary_never_runs_a_session(self):
+        calls = []
+        run = lambda command, timeout: calls.append(command) or (0, "")  # noqa: E731
+        assert fetch_build_via_steamcmd("no-such-steamcmd", run=run) is None
+        assert calls == []
+
+
+# ----------------------------------------------------------------------
+# Detection: the installed build
+# ----------------------------------------------------------------------
+
+
+def _install_steam_client_layout(tmp_path):
+    """``<tmp>/steamapps/common/PalServer/PalServer.exe`` with a Steam install."""
+    steamapps = tmp_path / "steamapps"
+    (steamapps / "common" / "PalServer").mkdir(parents=True)
+    exe = steamapps / "common" / "PalServer" / "PalServer.exe"
+    exe.write_text("")
+    shutil.copy(
+        FIXTURES / "appmanifest_2394010.acf", steamapps / "appmanifest_2394010.acf"
+    )
+    return str(exe)
+
+
+def _install_standalone_layout(tmp_path):
+    """A standalone install: the manifest sits beside the server files."""
+    (tmp_path / "PalServer").mkdir()
+    exe = tmp_path / "PalServer" / "PalServer.exe"
+    exe.write_text("")
+    shutil.copy(
+        FIXTURES / "appmanifest_2394010.acf",
+        tmp_path / "PalServer" / "appmanifest_2394010.acf",
+    )
+    return str(exe)
+
+
+def _install_lgsm_layout(tmp_path):
+    """An LGSM instance: the manifest is under the instance's steamapps folder."""
+    instance = tmp_path / "pwserver"
+    instance.mkdir()
+    script = instance / "pwserver"
+    script.write_text("")
+    (instance / "steamapps").mkdir()
+    shutil.copy(
+        FIXTURES / "appmanifest_2394010.acf",
+        instance / "steamapps" / "appmanifest_2394010.acf",
+    )
+    return str(script)
+
+
+class TestInstalledBuild:
+    def test_a_steam_client_install_reads_the_manifest_two_levels_up(self, tmp_path):
+        exe = _install_steam_client_layout(tmp_path)
+        assert read_installed_build(exe) == 11823001
+
+    def test_a_standalone_install_reads_the_manifest_beside_the_files(self, tmp_path):
+        exe = _install_standalone_layout(tmp_path)
+        assert read_installed_build(exe) == 11823001
+
+    def test_an_lgsm_instance_reads_its_steamapps_manifest(self, tmp_path):
+        script = _install_lgsm_layout(tmp_path)
+        assert read_installed_build(script) == 11823001
+
+    def test_an_unreadable_manifest_is_unknown_never_up_to_date(self, tmp_path):
+        exe = tmp_path / "PalServer.exe"
+        exe.write_text("")
+        assert read_installed_build(str(exe)) is None
+
+    def test_an_empty_path_is_unknown(self):
+        assert read_installed_build("") is None
+
+
+# ----------------------------------------------------------------------
+# The verdict and the whole check
+# ----------------------------------------------------------------------
+
+
+class TestVerdict:
+    def test_an_older_installed_build_offers_an_update(self):
+        assert update_verdict(11823001, 12004871) == VERDICT_UPDATE_AVAILABLE
+
+    def test_an_equal_or_newer_installed_build_is_up_to_date(self):
+        assert update_verdict(12004871, 12004871) == VERDICT_UP_TO_DATE
+        assert update_verdict(12004872, 12004871) == VERDICT_UP_TO_DATE
+
+    def test_an_unknown_installed_build_with_a_known_latest_is_offerable(self):
+        assert update_verdict(None, 12004871) == VERDICT_INSTALLED_UNKNOWN
+
+    def test_no_latest_build_at_all_stays_unknown(self):
+        assert update_verdict(11823001, None) == VERDICT_UNKNOWN
+        assert update_verdict(None, None) == VERDICT_UNKNOWN
+
+    def test_only_a_newer_or_unreadable_installed_build_offers_an_update(self):
+        up_to_date = ServerUpdateStatus(12004871, 12004871, verdict=VERDICT_UP_TO_DATE)
+        unknown = ServerUpdateStatus(None, None, verdict=VERDICT_UNKNOWN)
+        failed = ServerUpdateStatus(11823001, None, check_failed=True)
+        available = ServerUpdateStatus(
+            11823001, 12004871, verdict=VERDICT_UPDATE_AVAILABLE
+        )
+        unreadable = ServerUpdateStatus(
+            None, 12004871, verdict=VERDICT_INSTALLED_UNKNOWN
+        )
+        assert not up_to_date.offer_update
+        assert not unknown.offer_update
+        assert not failed.offer_update
+        assert available.offer_update
+        assert unreadable.offer_update
+
+
+class TestCheckServerUpdate:
+    def test_the_mirror_answer_never_reaches_steamcmd(self):
+        runs = []
+        run = lambda command, timeout: runs.append(command) or (0, "")  # noqa: E731
+        status = check_server_update(
+            "", steamcmd_path="steamcmd", get=_get(_mirror_payload()), run=run
+        )
+        assert status.latest_build == 12004871
+        assert not status.check_failed
+        assert runs == []
+
+    def test_steamcmd_is_the_fallback_when_the_mirror_fails(self, tmp_path):
+        exe = _install_steam_client_layout(tmp_path)
+        with open(FIXTURES / "app_info.txt", encoding="utf-8") as handle:
+            transcript = handle.read()
+        runs = []
+
+        def run(command, timeout):
+            runs.append(command)
+            return 0, transcript
+
+        status = check_server_update(
+            exe,
+            steamcmd_path=str(STEAMCMD_STANDIN),
+            get=_get(boom=True),
+            run=run,
+        )
+        assert status.latest_build == 12004871
+        assert status.installed_build == 11823001
+        assert status.verdict == VERDICT_UPDATE_AVAILABLE
+        assert not status.check_failed
+        assert "+app_info_print" in runs[0]
+
+    def test_an_empty_steamcmd_path_means_no_fallback(self):
+        status = check_server_update("", steamcmd_path="", get=_get(boom=True))
+        assert status.latest_build is None
+        assert status.check_failed
+
+    def test_every_source_failing_is_a_failed_check(self):
+        status = check_server_update("", get=_get(boom=True))
+        assert status.check_failed
+        assert status.verdict == VERDICT_UNKNOWN
+
+
+# ----------------------------------------------------------------------
+# Progress parsing
+# ----------------------------------------------------------------------
+
+
+class TestProgressParsing:
+    def test_a_percentage_line_with_byte_counts_is_a_download(self):
+        record = parse_steamcmd_progress("Progress: 12.3% ( 100 MB / 1000 MB )")
+        assert record is not None
+        assert record.phase == "downloading"
+        assert record.percent == pytest.approx(12.3)
+        assert record.bytes_done == 100 * 1024 * 1024
+        assert record.bytes_total == 1000 * 1024 * 1024
+
+    def test_a_bare_percentage_is_a_download_without_bytes(self):
+        record = parse_steamcmd_progress("Progress: 42%")
+        assert record.phase == "downloading"
+        assert record.percent == pytest.approx(42.0)
+        assert record.bytes_done is None
+
+    def test_a_verifying_line_is_a_validation(self):
+        record = parse_steamcmd_progress("Verifying PalServer unpack files")
+        assert record.phase == "validating"
+        assert record.percent is None
+
+    @pytest.mark.parametrize(
+        "line", ["", "Success! App '2394010' fully installed.", None, "12% of x"]
+    )
+    def test_everything_else_is_not_progress(self, line):
+        assert parse_steamcmd_progress(line) is None
+
+
+# ----------------------------------------------------------------------
+# The install directory steamcmd runs against
+# ----------------------------------------------------------------------
+
+
+class TestInstallDirectory:
+    def test_a_steam_client_install_points_at_the_common_folder(self, tmp_path):
+        exe = _install_steam_client_layout(tmp_path)
+        expected = str(tmp_path / "steamapps" / "common")
+        assert resolve_update_install_dir(exe) == expected
+
+    def test_a_standalone_install_points_at_its_own_directory(self, tmp_path):
+        exe = _install_standalone_layout(tmp_path)
+        assert resolve_update_install_dir(exe) == str(tmp_path / "PalServer")
+
+    def test_an_lgsm_instance_points_at_the_instance_root(self, tmp_path):
+        script = _install_lgsm_layout(tmp_path)
+        assert resolve_update_install_dir(script, use_lgsm=True) == str(
+            tmp_path / "pwserver"
+        )
+
+
+# ----------------------------------------------------------------------
+# Applying, against the steamcmd stand-in
+# ----------------------------------------------------------------------
+
+
+def _standin(*markers, cwd=None):
+    """Run the stand-in with its markers created in a working directory."""
+    import tempfile
+
+    working = cwd or tempfile.mkdtemp()
+    for marker in markers:
+        Path(working, marker).touch()
+
+    def runner(steamcmd_path, install_dir, **kwargs):
+        return run_server_update(steamcmd_path, install_dir, **kwargs)
+
+    return runner, working
+
+
+class TestRunServerUpdate:
+    def test_a_clean_run_reports_ok_and_streams_progress(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        records = []
+        ok, error = run_server_update(
+            str(STEAMCMD_STANDIN),
+            str(tmp_path),
+            launcher=[sys.executable, str(STEAMCMD_STANDIN)],
+            progress=records.append,
+        )
+        assert ok is True
+        assert error is None
+        phases = [record.phase for record in records]
+        assert "validating" in phases
+        assert "downloading" in phases
+        assert 50.0 in [record.percent for record in records]
+        # The stand-in logged the arguments it was invoked with.
+        argv = (tmp_path / "argv").read_text(encoding="utf-8")
+        assert "+force_install_dir" in argv
+        assert "2394010" in argv
+
+    def test_a_validation_attempt_passes_validate_to_the_binary(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        ok, _error = run_server_update(
+            str(STEAMCMD_STANDIN),
+            str(tmp_path),
+            validate=True,
+            launcher=[sys.executable, str(STEAMCMD_STANDIN)],
+        )
+        assert ok is True
+        assert "validate" in (tmp_path / "argv").read_text(encoding="utf-8")
+
+    def test_a_nonzero_exit_is_a_reported_failure(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "fail-update").touch()
+        ok, error = run_server_update(
+            str(STEAMCMD_STANDIN),
+            str(tmp_path),
+            launcher=[sys.executable, str(STEAMCMD_STANDIN)],
+        )
+        assert ok is False
+        assert "code 1" in error
+
+    def test_a_quiet_run_succeeds_without_progress(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "silent-update").touch()
+        records = []
+        ok, error = run_server_update(
+            str(STEAMCMD_STANDIN),
+            str(tmp_path),
+            launcher=[sys.executable, str(STEAMCMD_STANDIN)],
+            progress=records.append,
+        )
+        assert ok is True
+        assert error is None
+        assert records == []
+
+    def test_a_stalled_download_keeps_reporting_until_released(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "gate-update").touch()
+        records = []
+        done = threading.Event()
+
+        def runner():
+            run_server_update(
+                str(STEAMCMD_STANDIN),
+                str(tmp_path),
+                launcher=[sys.executable, str(STEAMCMD_STANDIN)],
+                progress=records.append,
+            )
+            done.set()
+
+        thread = threading.Thread(target=runner, daemon=True)
+        thread.start()
+        import time as _time
+
+        deadline = _time.monotonic() + 10
+        while not records and _time.monotonic() < deadline:
+            _time.sleep(0.05)
+        # The stalled run reported before it parked on the gate.
+        assert any(record.phase == "downloading" for record in records)
+        (tmp_path / "release").touch()
+        done.wait(timeout=10)
+        assert done.is_set(), "the stalled run did not finish after release"
+
+    def test_a_missing_binary_is_a_reported_failure(self, tmp_path):
+        ok, error = run_server_update(
+            "no-such-steamcmd",
+            str(tmp_path),
+            launcher=[sys.executable, str(STEAMCMD_STANDIN)],
+        )
+        assert ok is False
+        assert "not found" in error
+
+
+# ----------------------------------------------------------------------
+# The background poller
+# ----------------------------------------------------------------------
+
+
+def _monitor_settings(check_interval=60):
+    return SimpleNamespace(
+        palserver=SimpleNamespace(exePath=""),
+        serverUpdate=SimpleNamespace(checkInterval=check_interval, steamcmdPath=""),
+    )
+
+
+class TestUpdateMonitor:
+    def test_check_now_reports_the_check_it_ran(self):
+        reports = []
+        monitor = ServerUpdateMonitor(
+            _monitor_settings(),
+            reports.append,
+            get=_get(_mirror_payload()),
+        )
+        status = monitor.check_now()
+        assert status.latest_build == 12004871
+        assert reports == [status]
+
+    def test_a_running_loop_reports_and_stops_on_command(self):
+        reports = []
+        monitor = ServerUpdateMonitor(
+            _monitor_settings(check_interval=1),
+            reports.append,
+            get=_get(_mirror_payload()),
+        )
+        monitor.start()
+        deadline = time.monotonic() + 10
+        while not reports and time.monotonic() < deadline:
+            time.sleep(0.05)
+        monitor.stop()
+        monitor.thread.join(timeout=5)
+        assert reports
+        assert reports[0].latest_build == 12004871
+        assert not monitor.thread.is_alive()
+
+    def test_start_server_update_monitor_starts_a_daemon_thread(self):
+        from src.server_update import start_server_update_monitor
+
+        monitor = start_server_update_monitor(
+            _monitor_settings(check_interval=1),
+            lambda status: None,
+            get=_get(_mirror_payload()),
+        )
+        try:
+            assert monitor.thread.daemon
+            assert monitor.thread.is_alive()
+        finally:
+            monitor.stop()
+            monitor.thread.join(timeout=5)
