@@ -495,6 +495,7 @@ class Supervisor:
                     "A start was requested while a build update is running; "
                     "ignoring it until the download finishes"
                 )
+                command.reason = "a PalServer build update is running"
                 command.result = False
             elif self._clock() - self.last_server_started_time < (
                 self.server_starting_cooldown

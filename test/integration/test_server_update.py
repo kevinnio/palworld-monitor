@@ -806,3 +806,125 @@ class TestProgressOverSse:
         finally:
             server.close()
             controller.close()
+
+
+class TestStartRefusedDuringAnUpdate:
+    """A start the supervisor refuses during a download must say why.
+
+    The dashboard stops offering Start while an update runs, but a page open
+    before it began (or a scripted POST) still sends the action. The answer
+    carries the refusal so the existing feedback line can show it.
+    """
+
+    REFUSAL = "The server cannot start while a PalServer build update is running."
+
+    def _controller_and_page(self, settings, tmp_path, monkeypatch, *, gated):
+        """A real controller behind the dashboard on the shared fakes."""
+        monkeypatch.chdir(tmp_path)
+        if gated:
+            (tmp_path / "gate-update").touch()
+        settings.palserver.pollingRate = 0.05
+        settings.palserver.exePath = str(tmp_path / "PalServer.exe")
+        settings.autoStop.enabled = False
+        settings.serverUpdate.enabled = True
+        settings.serverUpdate.steamcmdPath = STANDIN
+        settings.serverUpdate.autoUpdateOnStop = False
+        # The runtime binds the runner at construction: patch the module the
+        # binding reads, then build the real controller on the shared fakes.
+        monkeypatch.setattr("src.lifecycle.runtime.run_server_update", standin)
+
+        from src.palworld_control import PalWorldController
+
+        bus = EventBus()
+        pm = FakeProcessManager()
+        players = PlayerManager(
+            settings=settings, bus=bus, data_file=str(tmp_path / "players.json")
+        )
+        bans = BanlistManager(
+            settings=settings, bus=bus, banlist_path=str(tmp_path / "banlist.txt")
+        )
+        controller = PalWorldController(
+            FakeClient(), pm, players, bans, bus, settings, clock=FakeClock()
+        )
+        controller.start()
+        server = WebServer(controller, settings=settings, bus=bus)
+        server.app.secret_key = settings.security.sessionSecretKey
+        server.app.config["WTF_CSRF_ENABLED"] = False
+        page = server.app.test_client()
+        page.post(
+            "/login",
+            data={"username": settings.web.username, "password": settings.web.password},
+        )
+        return controller, server, pm, page
+
+    def test_a_start_during_a_download_answers_with_the_refusal(
+        self, settings, tmp_path, monkeypatch
+    ):
+        controller, server, pm, page = self._controller_and_page(
+            settings, tmp_path, monkeypatch, gated=True
+        )
+        try:
+            started = page.post(
+                "/action",
+                data={"action": "updateServer"},
+                content_type="application/x-www-form-urlencoded",
+            )
+            assert started.get_json()["success"] is True
+            wait_until(
+                lambda: controller.get_snapshot()["serverUpdate"]["running"],
+                timeout=15,
+            )
+            generation = controller.generation
+
+            response = page.post(
+                "/action",
+                data={"action": "startServer"},
+                content_type="application/x-www-form-urlencoded",
+            )
+
+            body = response.get_json()
+            assert body["success"] is False
+            assert body["message"] == self.REFUSAL
+            # The refusal is the supervisor's: the server stays down, untouched.
+            assert controller.state == LifecycleState.STOPPED
+            assert controller.generation == generation
+            assert pm.launch_calls == []
+        finally:
+            (tmp_path / "release").touch()
+            server.close()
+            controller.close()
+
+    def test_an_ordinary_start_still_answers_without_a_message(
+        self, settings, tmp_path, monkeypatch
+    ):
+        controller, server, pm, page = self._controller_and_page(
+            settings, tmp_path, monkeypatch, gated=False
+        )
+        try:
+            pm.launch_identity = ProcessIdentity(2100, 21.0)
+            accepted = page.post(
+                "/action",
+                data={"action": "startServer"},
+                content_type="application/x-www-form-urlencoded",
+            ).get_json()
+
+            # The accepted start answers exactly as it did before: no feedback.
+            assert "message" not in accepted
+            assert "success" not in accepted
+            assert accepted["data"]["state"] in (
+                LifecycleState.STARTING,
+                LifecycleState.RUNNING,
+            )
+            wait_until(lambda: pm.launch_calls)
+
+            # A refusal for any other reason (already running) stays wordless.
+            refused = page.post(
+                "/action",
+                data={"action": "startServer"},
+                content_type="application/x-www-form-urlencoded",
+            ).get_json()
+            assert "message" not in refused
+            assert "success" not in refused
+        finally:
+            server.close()
+            controller.close()

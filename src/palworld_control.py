@@ -1,6 +1,7 @@
 """Public application facade for Palworld lifecycle control."""
 
 import logging
+from dataclasses import dataclass
 
 from src.banlist_manager import BanlistManager
 from src.events import EventBus
@@ -14,6 +15,23 @@ from src.lifecycle.runtime import LifecycleRuntime
 from src.lifecycle.supervisor import Supervisor
 from src.player_manager import PlayerManager
 from src.server_update import ServerUpdateRequestResult
+
+
+@dataclass(frozen=True)
+class StartRequestResult:
+    """What the dashboard learns from asking to start the server.
+
+    ``reason`` is set only when the refusal has something the operator can be
+    told — currently a build update writing the server's files. Any other
+    refusal (already running, a cooldown) leaves it unset, so the dashboard
+    shows the message for the update case alone.
+    """
+
+    ok: bool
+    reason: str | None = None
+
+    def __bool__(self) -> bool:
+        return self.ok
 
 
 class PalWorldController:
@@ -64,9 +82,11 @@ class PalWorldController:
             self._update_monitor.stop()
         self._runtime.close()
 
-    def start_server(self):
+    def start_server(self) -> StartRequestResult:
         logging.info("Palworld server start command received")
-        return self._runtime.submit_command(StartCommand())
+        command = StartCommand()
+        self._runtime.submit_command(command)
+        return StartRequestResult(ok=bool(command.result), reason=command.reason)
 
     def stop_server(self):
         logging.info("Palworld server stop command received")

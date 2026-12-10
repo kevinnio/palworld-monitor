@@ -222,6 +222,7 @@ class TestSupervisor:
         requests = env.supervisor.handle(command)
 
         assert command.result is True
+        assert command.reason is None
         assert len(requests) == 1
         assert isinstance(requests[0], ProcessScanRequest)
         assert env.supervisor.state == LifecycleState.STARTING
@@ -684,6 +685,7 @@ class TestUpdateGuards:
         requests = env.supervisor.handle(command)
 
         assert command.result is False
+        assert command.reason == "a PalServer build update is running"
         assert requests == []  # no process scan, no launch
         assert env.supervisor.state == LifecycleState.STOPPED
         assert env.supervisor.generation == generation

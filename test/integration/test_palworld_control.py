@@ -111,7 +111,7 @@ class TestPalWorldController:
         assert not any(
             thread.name in CONTROLLER_THREAD_NAMES for thread in threading.enumerate()
         )
-        assert harness.controller.start_server() is False
+        assert harness.controller.start_server().ok is False
 
     def test_stale_pid_startup_reconciles_and_does_not_block_start(self, harness):
         harness.players.update_players_from_server([["P1", "uid1", "111", "10"]])
@@ -127,7 +127,7 @@ class TestPalWorldController:
         assert snapshot["playerData"] == "unknown"
         assert all(not player["currently_online"] for player in snapshot["players"])
 
-        assert harness.controller.start_server() is True
+        assert harness.controller.start_server().ok is True
         wait_until(lambda: harness.controller.state == LifecycleState.RUNNING)
 
     def test_stopped_startup_marks_persisted_online_players_offline(self, harness):
@@ -146,7 +146,7 @@ class TestPalWorldController:
         harness.pm.launch_identity = ProcessIdentity(2001, 20.0)
         harness.start()
 
-        assert harness.controller.start_server() is True
+        assert harness.controller.start_server().ok is True
         wait_until(lambda: harness.controller.state == LifecycleState.RUNNING)
         assert harness.pm.tracked_identity == ProcessIdentity(2001, 20.0)
 
@@ -277,7 +277,7 @@ class TestPalWorldController:
 
         # The start scan finds the live server and adopts it directly instead
         # of launching a duplicate or bouncing through STOPPED.
-        assert harness.controller.start_server() is True
+        assert harness.controller.start_server().ok is True
         wait_until(lambda: harness.controller.state == LifecycleState.RUNNING)
         assert harness.pm.tracked_identity == identity
         assert harness.pm.launch_calls == []
@@ -302,7 +302,7 @@ class TestPalWorldController:
         assert harness.pm.terminate_calls == []
 
         harness.pm.launch_identity = ProcessIdentity(2001, 20.0)
-        assert harness.controller.start_server() is True
+        assert harness.controller.start_server().ok is True
         wait_until(lambda: harness.controller.state == LifecycleState.RUNNING)
 
     def test_reused_pid_is_replaced_by_the_actual_found_palworld(self, harness):
@@ -345,7 +345,7 @@ class TestPalWorldController:
         harness.pm.launch_identity = ProcessIdentity(2001, 20.0)
         harness.start()
 
-        assert harness.controller.start_server() is True
+        assert harness.controller.start_server().ok is True
         wait_until(lambda: harness.controller.state == LifecycleState.RUNNING)
 
         states = [data["state"] for data in harness.events_of(Event.LIFECYCLE_CHANGED)]
@@ -365,7 +365,7 @@ class TestPalWorldController:
         )
         harness.start()
 
-        assert harness.controller.start_server() is True
+        assert harness.controller.start_server().ok is True
         wait_until(lambda: harness.controller.state == LifecycleState.RUNNING)
 
         assert tracked_at_notification == [identity]
@@ -376,7 +376,7 @@ class TestPalWorldController:
         harness.pm.launch_identity = None
         harness.start()
 
-        assert harness.controller.start_server() is True
+        assert harness.controller.start_server().ok is True
         wait_until(lambda: harness.controller.state == LifecycleState.STOPPED)
         assert harness.events_of(Event.SERVER_STARTED) == []
 
@@ -443,7 +443,7 @@ class TestPalWorldController:
 
         harness.pm.launch_identity = ProcessIdentity(2002, 20.0)
         harness.client.players = []
-        assert harness.controller.start_server() is True
+        assert harness.controller.start_server().ok is True
         wait_until(lambda: harness.controller.state == LifecycleState.RUNNING)
 
         harness.client.block.set()
@@ -512,7 +512,7 @@ class TestPalWorldController:
         wait_until(lambda: harness.controller.state == LifecycleState.STOPPED)
 
         harness.pm.launch_identity = ProcessIdentity(2002, 20.0)
-        assert harness.controller.start_server() is True
+        assert harness.controller.start_server().ok is True
         wait_until(lambda: harness.controller.state == LifecycleState.RUNNING)
 
         # The first generation's deadline was 60 s after it started; the
@@ -539,7 +539,7 @@ class TestPalWorldController:
         wait_until(lambda: harness.controller.state == LifecycleState.STOPPED)
 
         harness.pm.launch_identity = ProcessIdentity(2002, 20.0)
-        assert harness.controller.start_server() is True
+        assert harness.controller.start_server().ok is True
         assert harness.controller.state == LifecycleState.STARTING
         assert harness.pm.launch_calls == []
 

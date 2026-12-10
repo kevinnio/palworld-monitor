@@ -455,7 +455,7 @@ class WebServer:
             f"Server action '{action}' by {current_user.username} from {request.remote_addr}"
         )
         if action == "startServer":
-            self.palworld_controller.start_server()
+            return self._handle_start()
         elif action == "stopServer":
             self.palworld_controller.stop_server()
         elif action == "syncBans":
@@ -463,6 +463,24 @@ class WebServer:
         elif action == "updateServer":
             return self._handle_update_server()
         return self._json_state()
+
+    def _handle_start(self):
+        """Start the server, showing a refusal whose reason the operator can use.
+
+        The controller asks the supervisor, which owns the decision. A refusal
+        that carries a reason — a build update is writing the server's files —
+        is reported on the same feedback line every other action uses; an
+        accepted start, or one refused for any other reason, answers exactly as
+        it did before, with no message.
+        """
+        result = self.palworld_controller.start_server()
+        reason = getattr(result, "reason", None)
+        if not reason:
+            return self._json_state()
+        return self._json_state(
+            success=False,
+            message=f"The server cannot start while {reason}.",
+        )
 
     def _handle_update_server(self):
         """Handle a request to run (or queue) the PalServer build update."""

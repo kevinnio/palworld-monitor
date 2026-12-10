@@ -206,7 +206,16 @@ class Command:
 
 
 class StartCommand(Command):
-    pass
+    """Operator request to start the server.
+
+    The supervisor fills *reason* when a refusal has something the operator can
+    act on — a build update is writing the server's files — so the dashboard
+    can say why without deciding whether the start may proceed.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.reason = None
 
 
 class StopCommand(Command):
