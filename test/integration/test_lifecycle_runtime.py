@@ -1,11 +1,14 @@
 """Runtime tests: blocking I/O, stale responses and worker cleanup."""
 
 import json
+import socket
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
+from src.auto_start import AutoStartManager
 from src.banlist_manager import BanlistManager
 from src.events import EventBus
 from src.lifecycle.messages import (
@@ -92,7 +95,77 @@ class TestLifecycleRuntime:
         assert supervisor.get_snapshot()["palServerVersion"] == "v1.0.4"
         assert supervisor.get_snapshot()["palServerName"] == "Palpagos"
         runtime.close()
-        assert not any(t.name == "palworld-telemetry" for t in threading.enumerate())
+        assert not any(t.name == "palworld-aux" for t in threading.enumerate())
+
+    @pytest.mark.parametrize("runtime_env", [True], indirect=True)
+    def test_telemetry_update_check_and_build_monitor_share_one_aux_thread(
+        self, runtime_env
+    ):
+        runtime, _supervisor, _client, _pm, _bus = runtime_env
+        updates = []
+        monitor = SimpleNamespace(
+            attach_wake=lambda callback: None,
+            check_requested=lambda: False,
+            run_one_check=lambda: updates.append(True),
+            next_check_delay=lambda: 60,
+        )
+        runtime.set_monitor_update_check(lambda: updates.append("release"), 60)
+        runtime.set_server_update_monitor(monitor)
+        runtime.start()
+
+        wait_until(lambda: len(updates) >= 2)
+        running = {
+            thread.name
+            for thread in threading.enumerate()
+            if thread.name.startswith("palworld-")
+        }
+        assert running == CONTROLLER_THREAD_NAMES | {"palworld-aux"}
+        assert "palworld-telemetry" not in running
+        assert "server-update-check" not in running
+        assert "update-check" not in running
+
+        runtime.close()
+        assert not any(t.name == "palworld-aux" for t in threading.enumerate())
+
+    def test_the_release_check_repeats_on_its_configured_interval(self, runtime_env):
+        """One registration covers the startup run and the later ones."""
+        runtime, _supervisor, _client, _pm, _bus = runtime_env
+        checks = []
+        runtime.set_monitor_update_check(lambda: checks.append(1), 0.02)
+        runtime.start()
+        try:
+            wait_until(lambda: len(checks) >= 2)
+        finally:
+            runtime.close()
+
+        assert len(checks) >= 2
+        assert not any(t.name == "palworld-aux" for t in threading.enumerate())
+
+    def test_close_is_not_held_by_an_in_flight_release_check(self, runtime_env):
+        """A stalled request is bounded by the join budget, not the HTTP timeout."""
+        runtime, _supervisor, _client, _pm, _bus = runtime_env
+        entered = threading.Event()
+        release = threading.Event()
+
+        def check():
+            entered.set()
+            release.wait(10)
+
+        runtime.set_monitor_update_check(check, 60)
+        runtime.worker_join_timeout = 0.2
+        runtime.start()
+        try:
+            assert entered.wait(2)
+            started = time.monotonic()
+            runtime.close()
+            elapsed = time.monotonic() - started
+        finally:
+            release.set()
+
+        assert elapsed < 2.0
+        wait_until(
+            lambda: not any(t.name == "palworld-aux" for t in threading.enumerate())
+        )
 
     @pytest.mark.parametrize("runtime_env", [True], indirect=True)
     def test_snapshot_uptime_advances_between_rest_samples(self, runtime_env):
@@ -136,6 +209,121 @@ class TestLifecycleRuntime:
             if thread.name.startswith("palworld-")
         }
         assert running == CONTROLLER_THREAD_NAMES
+
+    def test_inline_lifecycle_runs_on_the_calling_thread(self, runtime_env):
+        """No lifecycle thread; the caller drives transitions and stops cleanly."""
+        runtime, supervisor, _client, pm, _bus = runtime_env
+        pm.launch_identity = ProcessIdentity(2001, 10.0)
+        runtime.start(inline_lifecycle=True)
+        assert "palworld-lifecycle" not in {
+            thread.name for thread in threading.enumerate()
+        }
+
+        stop = threading.Event()
+
+        def drive():
+            assert runtime.submit_command(StartCommand()) is True
+            wait_until(lambda: supervisor.state == LifecycleState.RUNNING)
+            stop.set()
+
+        threading.Thread(target=drive, daemon=True).start()
+        runtime.run_lifecycle_until(stop)
+
+        assert stop.is_set()
+        assert supervisor.state == LifecycleState.RUNNING
+        runtime.close()
+
+    def test_attached_auto_start_uses_no_thread_and_starts_on_a_probe(
+        self, runtime_env, settings
+    ):
+        """The detection worker owns the UDP wait: no listener thread."""
+        runtime, _supervisor, _client, _pm, bus = runtime_env
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind(("0.0.0.0", 0))
+            settings.palserver.port = probe.getsockname()[1]
+        starts = []
+
+        class Controller:
+            state = LifecycleState.STOPPED
+
+            def start_server(self):
+                starts.append(True)
+                return True
+
+        manager = AutoStartManager(Controller(), bus, settings)
+        runtime.set_auto_start_manager(manager)
+        runtime.start()
+        try:
+            manager.listen_palworld_access()
+            assert manager.listen_thread is None
+            wait_until(lambda: manager.sock is not None, message="port never bound")
+
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+                client.sendto(
+                    b"\x09\x08\x00probe", ("127.0.0.1", settings.palserver.port)
+                )
+
+            wait_until(lambda: bool(starts), message="the probe never started it")
+            assert manager.sock is None
+        finally:
+            manager.close()
+            runtime.close()
+
+    def test_attached_auto_start_registers_socket_immediately_on_long_polling_rate(
+        self, runtime_env, settings
+    ):
+        """A newly bound UDP socket must be selected immediately, not after pollingRate."""
+        runtime, _supervisor, _client, _pm, bus = runtime_env
+        settings.palserver.pollingRate = 60
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind(("0.0.0.0", 0))
+            settings.palserver.port = probe.getsockname()[1]
+        starts = []
+
+        class Controller:
+            state = LifecycleState.STOPPED
+
+            def start_server(self):
+                starts.append(True)
+                return True
+
+        manager = AutoStartManager(Controller(), bus, settings)
+        runtime.set_auto_start_manager(manager)
+        runtime.start()
+        try:
+            manager.listen_palworld_access()
+            wait_until(lambda: manager.sock is not None, message="port never bound")
+
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+                client.sendto(
+                    b"\x09\x08\x00probe", ("127.0.0.1", settings.palserver.port)
+                )
+
+            wait_until(
+                lambda: bool(starts),
+                timeout=1.5,
+                message="the probe waited on pollingRate instead of immediate select",
+            )
+        finally:
+            manager.close()
+            runtime.close()
+
+    def test_close_wakes_detection_worker_immediately_on_long_polling_rate(
+        self, runtime_env, settings
+    ):
+        """Closing the runtime wakes the detection selector instead of waiting pollingRate."""
+        runtime, _supervisor, _client, _pm, _bus = runtime_env
+        settings.palserver.pollingRate = 60
+        runtime.start()
+        wait_until(lambda: runtime._detection_wake_send is not None)
+
+        started = time.perf_counter()
+        runtime.close()
+        elapsed = time.perf_counter() - started
+        assert elapsed < 1.5, f"close() stalled for {elapsed:.2f}s waiting on detection"
+        assert "palworld-detection" not in {
+            thread.name for thread in threading.enumerate()
+        }
 
     def test_blocked_rest_response_after_stop_is_discarded(self, runtime_env):
         runtime, supervisor, client, pm, _bus = runtime_env

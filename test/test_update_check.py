@@ -2,7 +2,6 @@
 
 import logging
 import threading
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -18,7 +17,7 @@ from src.update_check import (
     NOTE_TEXT,
     NoteBlock,
     ReleaseAsset,
-    UpdateCheckWorker,
+    MonitorUpdateCheck,
     UpdateNotice,
     parse_release_notes,
     release_assets,
@@ -557,72 +556,45 @@ class TestCheckForUpdate:
         assert get.calls == []
 
 
-class TestUpdateCheckWorker:
-    """The loop is driven by an injected check and a moment-long interval."""
+class TestMonitorUpdateCheck:
+    """One check per call, publish on change, and no thread of its own."""
 
-    def _worker(self, settings, check, published=None, interval=0.01, **kwargs):
+    def _checker(self, settings, check, published=None):
         published = published if published is not None else []
-        worker = UpdateCheckWorker(
-            settings,
-            published.append,
-            check=check,
-            interval=interval,
-            **kwargs,
-        )
-        return worker, published
+        return MonitorUpdateCheck(settings, published.append, check=check), published
 
-    @staticmethod
-    def _wait_until(predicate, timeout=5.0):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if predicate():
-                return True
-            time.sleep(0.01)
-        return predicate()
-
-    def test_checks_at_startup_and_again_after_the_interval(self, settings):
-        calls = []
-
-        def check():
-            calls.append(1)
-
-        worker, _ = self._worker(settings, check)
-        worker.start()
-        assert self._wait_until(lambda: len(calls) >= 3)
-        worker.close(timeout=5)
-
-        assert not worker.thread.is_alive()
-        assert len(calls) >= 3
-
-    def test_publishes_once_per_new_release_tag(self, settings, caplog):
+    def test_one_call_runs_one_check_and_publishes_a_new_release(
+        self, settings, caplog
+    ):
         calls = []
 
         def check():
             calls.append(1)
             return notice("v0.6.0")
 
-        worker, published = self._worker(settings, check)
+        checker, published = self._checker(settings, check)
         with caplog.at_level(logging.INFO):
-            worker.start()
-            assert self._wait_until(lambda: len(calls) >= 3)
-            worker.close(timeout=5)
+            assert checker.run_once() is True
+
+        assert calls == [1]
+        assert [item.latest for item in published] == ["v0.6.0"]
+        assert caplog.text.count("A newer monitor release is available") == 1
+
+    def test_the_same_tag_is_published_only_once(self, settings, caplog):
+        checker, published = self._checker(settings, lambda: notice("v0.6.0"))
+        with caplog.at_level(logging.INFO):
+            assert checker.run_once() is True
+            assert checker.run_once() is False
 
         assert len(published) == 1
         assert caplog.text.count("A newer monitor release is available") == 1
 
     def test_a_new_tag_publishes_again(self, settings):
-        calls = []
+        tags = iter(["v0.6.0", "v0.7.0"])
+        checker, published = self._checker(settings, lambda: notice(next(tags)))
 
-        def check():
-            calls.append(1)
-            if len(calls) == 1:
-                return notice("v0.6.0")
-            return notice("v0.7.0")
-
-        worker, published = self._worker(settings, check)
-        worker.start()
-        assert self._wait_until(lambda: len(published) == 2)
-        worker.close(timeout=5)
+        assert checker.run_once() is True
+        assert checker.run_once() is True
 
         assert [item.latest for item in published] == ["v0.6.0", "v0.7.0"]
 
@@ -635,13 +607,12 @@ class TestUpdateCheckWorker:
                 return notice("v0.6.0")
             raise ConnectionError("offline")
 
-        worker, published = self._worker(settings, check)
-        worker.start()
-        assert self._wait_until(lambda: len(calls) >= 3)
-        worker.close(timeout=5)
+        checker, published = self._checker(settings, check)
+        assert checker.run_once() is True
+        assert checker.run_once() is False
 
         assert [item.latest for item in published] == ["v0.6.0"]
-        assert worker.notice.latest == "v0.6.0"
+        assert checker.notice.latest == "v0.6.0"
 
     def test_an_up_to_date_tick_keeps_the_last_notice(self, settings):
         calls = []
@@ -652,87 +623,46 @@ class TestUpdateCheckWorker:
                 return notice("v0.6.0")
             return None
 
-        worker, published = self._worker(settings, check)
-        worker.start()
-        assert self._wait_until(lambda: len(published) == 1)
-        assert self._wait_until(lambda: len(calls) >= 3)
-        worker.close(timeout=5)
+        checker, _ = self._checker(settings, check)
+        assert checker.run_once() is True
+        assert checker.run_once() is False
 
-        assert worker.notice.latest == "v0.6.0"
+        assert checker.notice.latest == "v0.6.0"
 
-    def test_close_returns_promptly_while_a_check_is_in_flight(self, settings):
-        entered = threading.Event()
-        release = threading.Event()
-
-        def check():
-            entered.set()
-            release.wait(10)
-
-        worker, _ = self._worker(settings, check)
-        worker.start()
-        assert entered.wait(5)
-
-        started = time.monotonic()
-        worker.close(timeout=0.2)
-        elapsed = time.monotonic() - started
-
-        assert elapsed < 1.0
-        release.set()
-        worker.thread.join(5)
-        assert not worker.thread.is_alive()
-
-    def test_a_check_that_finishes_after_close_is_not_published(self, settings):
-        entered = threading.Event()
-        release = threading.Event()
+    def test_close_stops_a_later_publish(self, settings):
         published = []
+        checker = None
 
         def check():
-            entered.set()
-            release.wait(10)
+            # close() is called before this check's result is published.
+            checker.close()
             return notice("v0.6.0")
 
-        worker = UpdateCheckWorker(
-            settings, published.append, check=check, interval=0.01
-        )
-        worker.start()
-        assert entered.wait(5)
-
-        worker.close(timeout=0.2)
-        release.set()
-        worker.thread.join(5)
-
+        checker = MonitorUpdateCheck(settings, published.append, check=check)
+        assert checker.run_once() is False
         assert published == []
+        assert checker.notice is None
 
-    def test_a_raising_notice_handler_never_stops_the_loop(self, settings, monkeypatch):
+    def test_a_raising_notice_handler_is_contained(self, settings):
         def handler(item):
             raise RuntimeError("dashboard is gone")
 
-        calls = []
-        worker = UpdateCheckWorker(
+        checker = MonitorUpdateCheck(
             settings,
             handler,
-            check=lambda: calls.append(1) or notice("v0.6.0"),
-            interval=0.01,
+            check=lambda: notice("v0.6.0"),
         )
-        worker.start()
-        assert self._wait_until(lambda: len(calls) >= 2)
-        worker.close(timeout=5)
+        assert checker.run_once() is True
+        assert checker.notice.latest == "v0.6.0"
 
-    def test_startup_is_not_blocked_by_the_request(self, settings):
-        entered = threading.Event()
-        unblock = threading.Event()
+    def test_it_owns_no_thread(self, settings):
+        before = threading.active_count()
+        checker, _ = self._checker(settings, lambda: notice("v0.6.0"))
 
-        def blocking_check():
-            entered.set()
-            unblock.wait(timeout=5)
+        checker.run_once()
 
-        worker, _ = self._worker(settings, blocking_check)
-        worker.start()
-        assert entered.wait(5)
-        # start() already returned while the request is still blocked.
-        assert not unblock.is_set()
-        unblock.set()
-        worker.close(timeout=5)
+        assert threading.active_count() == before
+        assert not any(t.name == "monitor-update-check" for t in threading.enumerate())
 
 
 class TestSettingsIntegration:

@@ -31,7 +31,7 @@ Run these every QA pass. Expected results are requirements, not observations.
 | E4 | External crash | Kill the dummy process while RUNNING; on Linux include an exited child that has not yet been reaped | Dashboard goes OFF; players offline; auto-start listener re-arms; a zombie is not considered a running server or adopted as a replacement |
 | E11 | Rapid start/stop | Start, then stop as soon as RUNNING; start again after cooldown | Transitions remain ordered; no duplicate process; no stuck STARTING/STOPPING |
 | E12 | Failed stop recovery | Use a fake/forced termination failure or LGSM pending path if available | Failed stop returns to RUNNING and polling resumes; pending LGSM remains STOPPING until exit |
-| E13 | Lean worker set | Inspect runtime threads with and without the dashboard enabled | Four core lifecycle threads: lifecycle, detection, roster poll, process; one telemetry worker only with the dashboard enabled; no separate launch/stop workers or LGSM watchdog |
+| E13 | Lean worker set | Inspect runtime threads with and without the dashboard enabled | In production (`run_app()`), `MainThread` runs the lifecycle loop inline (no `palworld-lifecycle` thread); `palworld-detection` handles process scans and the embedded auto-start UDP selector (no auto-start listener thread); `palworld-poll` handles REST roster polling; `palworld-process` serializes launches/stops/scans/roster writes/updates; one optional `palworld-aux` thread shares telemetry, the startup release check, periodic build checks, and hourly log backup sweeps (no `palworld-telemetry`, `server-update-check`, `update-check`, or `palworld-log-sweep` threads); and the in-process rate limiter spawns no `threading.Timer` threads |
 | E15 | Blocked REST does not block control or detection | Inject a blocked REST poll; stop or crash the dummy before it returns | STOPPING/STOPPED commits remain responsive; late roster cannot revive players or regress state |
 | E21 | Startup adoption with stale state | Leave a dummy running, plus a PID file naming a dead PID and persisted online players; start the monitor | Adopts the live dummy as RUNNING without launching a second process; stale PID and ghost roster are cleared |
 | E34 | Slow player file does not block the app | Run the app with the player-file write held (inject a blocked write); while it is held open the dashboard, request `/status`, and start or stop the server | Dashboard and `/status` keep showing the in-memory roster; start/stop are accepted and reach their states; the app stops cleanly and the newest committed roster is on disk in `data/players.json` |
@@ -136,7 +136,7 @@ not replace the visible results and manual actions in the scenarios above.
 
 | Scenarios | Existing automated support |
 |-----------|----------------------------|
-| H1, E8, E9 | Unit auth rules; integration login/failure/logout routes; E2E browser login and dashboard rendering |
+| H1, E8, E9 | Unit auth/rate-limiter rules (`test/test_auth.py`); integration login/failure/logout/rate-limit/no-timer/SSE-close routes (`test/integration/test_web_request.py`); E2E browser login and dashboard rendering |
 | H2, H3, H8, E1, E2 | Unit transitions/guards; integration controller/process/route behavior; E2E browser start/stop |
 | H4, E7 | Unit snapshots/revision ordering; integration payloads; auto-stop E2E reads committed SSE states |
 | H5–H7, E10 | Unit API calls/ban storage; integration action routes and dummy API; E2E browser kick/ban/unban |
@@ -145,7 +145,7 @@ not replace the visible results and manual actions in the scenarios above.
 | E3 | Unit packet/listener behavior; E2E sends a real UDP packet and checks process discovery |
 | E5, E15 | Unit REST failure/policy rules; integration blocked I/O, roster preservation, and late-response rejection |
 | E6 | Unit deadline/freshness policy; integration revalidation; E2E healthy empty roster, startup guard, STOPPING/STOPPED, and confirmed exit |
-| E12, E13 | Unit stop/state contracts; integration four-worker lifecycle, failed stops, and delayed LGSM stand-in shutdown |
+| E12, E13 | Unit stop/state contracts; integration consolidated runtime threads (`palworld-aux`, embedded auto-start selector, inline `MainThread` lifecycle, immediate detection wake on close), failed stops, and delayed LGSM stand-in shutdown |
 | E16 | Integration fixtures clean up owned processes; E2E fixtures perform cleanup |
 | E21 | Unit and integration startup reconciliation, adoption, stale PID, and persisted roster coverage |
 | E34 | Unit start-path process scan and deferred roster-persist requests; integration blocked roster I/O keeps snapshot reads, commands, and `close()` responsive |
@@ -158,7 +158,7 @@ not replace the visible results and manual actions in the scenarios above.
 | E38–E40 | Unit `test/test_settings.py` for ignored-key warnings with and without suggestions and for defaults; `test/test_setup_wizard.py` for the keys the wizard writes |
 | E51 | Unit `test/test_settings.py` for the in-place layout upgrade: one `moved:` line per legacy key, the values applied at their section paths, a partly-moved file moving only what is left, a legacy key superseded by a value already at the current path, a second load that changes and logs nothing, and an unwritable file applying the values as a warning |
 | E41–E42 | Unit `test/test_logging_setup.py` for app-folder resolution from source, from the exe, and by `--app-dir` and the environment, settings-file location including the `src/` fallback note |
-| E43–E45 | Unit `test/test_logging_setup.py` for append across restarts, size rotation with gzipped backups, count and age caps, and `LOG_LEVEL` |
+| E43–E45 | Unit `test/test_logging_setup.py` for append across restarts, size rotation with gzipped backups, count and age caps, lazy/on-demand `sweep_log_backups()` with no sweep thread, and `LOG_LEVEL` |
 | E46 | Unit `test/test_player_manager.py` for a save leaving no temp file behind and a process stopped mid-write leaving the previous roster readable |
 | E47, E50 | Unit `test/test_banlist_manager.py` and integration `test/integration/test_ban_state.py` for an unreadable server ban list writing nothing and reporting it, server-first ban and unban, an unverifiable write being restored, a ban keeping a line the server appended, a storage failure reported as `False`, and the Sync Bans button rendering for a capable client and not otherwise |
 | E48 | Integration `test/integration/test_web_request.py` renders the game address only when the setting is on; the hidden layout is checked in the browser |

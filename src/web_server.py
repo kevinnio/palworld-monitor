@@ -28,13 +28,11 @@ from flask_login import (
     current_user,
 )
 from flask_wtf.csrf import CSRFProtect
-from flask_limiter import Limiter
-from flask_limiter.util import get_remote_address
 from werkzeug.serving import make_server
 from datetime import timedelta
 from src.palworld_control import PalWorldController
 from src.events import EventBus, Event
-from src.auth import User, LoginAttemptTracker
+from src.auth import User, LoginAttemptTracker, RateLimiter
 from src.version import get_monitor_version
 from src.update_check import github_release_url
 import logging
@@ -42,6 +40,13 @@ import threading
 
 # How long `close()` waits for the request loop to notice the shutdown.
 HTTP_SERVER_JOIN_TIMEOUT = 10
+
+# Pushed to a stream's queue so its generator returns instead of waiting 30 s.
+_SSE_SHUTDOWN = object()
+
+# Routes the rate limiter leaves alone: static assets, and login, whose
+# throttle LoginAttemptTracker owns.
+_RATE_LIMIT_EXEMPT_ENDPOINTS = frozenset({"login", "static"})
 
 
 BUG_REPORT_URL = "https://github.com/kevinnio/palworld-monitor/issues/new"
@@ -110,15 +115,27 @@ class WebServer:
         # Initialize rate limiter. Login is exempt: LoginAttemptTracker owns
         # that throttle, and both counting the same request would lock out
         # at an unpredictable attempt count.
-        self.limiter = Limiter(
-            app=self.app,
-            key_func=get_remote_address,
-            storage_uri="memory://",
-            default_limits=[
-                f"{security.rateLimitRequests} per {security.rateLimitWindow} seconds"
-            ],
+        self.rate_limiter = RateLimiter(
+            max_requests=security.rateLimitRequests,
+            window_seconds=security.rateLimitWindow,
             enabled=security.rateLimitEnabled,
         )
+
+        @self.app.before_request
+        def enforce_rate_limit():
+            if request.endpoint in _RATE_LIMIT_EXEMPT_ENDPOINTS:
+                return None
+            if self.rate_limiter.allow(request.remote_addr):
+                return None
+            return (
+                "Too many requests",
+                429,
+                {
+                    "Retry-After": str(
+                        self.rate_limiter.retry_after(request.remote_addr)
+                    )
+                },
+            )
 
         # Initialize Flask-login
         self.login_manager = LoginManager()
@@ -146,6 +163,7 @@ class WebServer:
 
         self._sse_clients: list[queue.Queue] = []
         self._sse_lock = threading.RLock()
+        self._closing = threading.Event()
         self._http_server = None
         self._http_thread = None
 
@@ -169,6 +187,8 @@ class WebServer:
 
     def close(self):
         """Stop serving, then unsubscribe; safe when the server never started."""
+        self._closing.set()
+        self._wake_sse_clients()
         self._stop_http_server()
         if not self._subscribed:
             return
@@ -299,7 +319,6 @@ class WebServer:
 
         @self.app.route("/login", methods=["GET", "POST"])
         @self.csrf.exempt
-        @self.limiter.exempt
         def login():
             return self._handle_login()
 
@@ -366,14 +385,33 @@ class WebServer:
             for q in dead:
                 self._sse_clients.remove(q)
 
+    def _wake_sse_clients(self):
+        """Mark closing and send every stream the shutdown sentinel."""
+        with self._sse_lock:
+            self._closing.set()
+            for q in self._sse_clients:
+                while True:
+                    try:
+                        q.put_nowait(_SSE_SHUTDOWN)
+                        break
+                    except queue.Full:
+                        # The consumer only removes items, so this empties a slot.
+                        with contextlib.suppress(queue.Empty):
+                            q.get_nowait()
+
     def _handle_stream(self):
         """Return a streaming response that pushes server-status events."""
+        if self._closing.is_set():
+            return Response(mimetype="text/event-stream")
+
         q: queue.Queue = queue.Queue(maxsize=32)
         with self._lock:
             # Capture the initial snapshot before the queue can receive events,
             # all under the same lock as refresh/broadcast.
             snapshot = self._refresh_snapshot()
             with self._sse_lock:
+                if self._closing.is_set():
+                    return Response(mimetype="text/event-stream")
                 self._sse_clients.append(q)
             initial_payload = self._payload(snapshot)
 
@@ -384,10 +422,13 @@ class WebServer:
                 while True:
                     try:
                         msg = q.get(timeout=30)
-                        yield msg
                     except queue.Empty:
                         # Send a keepalive comment so the connection isn't dropped
                         yield ": keepalive\n\n"
+                        continue
+                    if msg is _SSE_SHUTDOWN:
+                        return
+                    yield msg
             finally:
                 with self._sse_lock, contextlib.suppress(ValueError):
                     self._sse_clients.remove(q)
@@ -627,19 +668,32 @@ class WebServer:
         snapshot = self._refresh_snapshot()
         return jsonify(success=True, banned_players=list(snapshot["banned_players"]))
 
-    def start(self):
+    def start(self, on_exit=None):
         """Serve the dashboard on a worker thread, and return once it is listening.
 
         The app's lifetime is a wait for a stop, and the close sequence has to run
         on the thread that owns it, so the request loop lives on its own thread.
         Flask's own `app.run()` would park the caller inside the server instead,
         leaving no thread to unwind when a stop signal sets the event.
+
+        Args:
+            on_exit: Called once the request loop returns, on its thread, so a
+                caller can be woken instead of polling `is_serving()`.
         """
         port = self._settings.web.port
         logging.info(f"Web server start - listening on 0.0.0.0:{port}")
-        self._http_server = make_server("0.0.0.0", port, self.app, threaded=True)
+        http_server = make_server("0.0.0.0", port, self.app, threaded=True)
+        self._http_server = http_server
+
+        def serve():
+            try:
+                http_server.serve_forever()
+            finally:
+                if on_exit is not None:
+                    on_exit()
+
         self._http_thread = threading.Thread(
-            target=self._http_server.serve_forever,
+            target=serve,
             name="dashboard",
             daemon=True,
         )

@@ -8,6 +8,8 @@ Tests run in-process without needing an actual HTTP server or browser.
 
 from html import unescape
 from urllib.parse import parse_qs, urlsplit
+import threading
+import time
 
 import pytest
 
@@ -588,3 +590,123 @@ class TestLockedOutUserCantLogin:
         assert "Too many failed attempts. Try again in" in html
         assert "Locked Out" in html
         assert client.get("/").status_code == 302
+
+
+def make_settings_server(settings):
+    """Build a WebServer from *settings* so its own section values are wired in."""
+    from unittest.mock import MagicMock
+    from src.events import EventBus
+    from src.web_server import WebServer
+
+    controller = MagicMock()
+    controller.get_snapshot.return_value = {
+        "revision": 0,
+        "state": "STOPPED",
+        "playerData": "unknown",
+        "playerCount": 0,
+        "players": [],
+        "banned_players": [],
+    }
+    server = WebServer(controller, settings=settings, bus=EventBus())
+    server.app.config["WTF_CSRF_ENABLED"] = False
+    return server
+
+
+class TestRateLimiting:
+    """Requests are limited in-process, with no Flask-Limiter threads."""
+
+    def test_requests_over_the_limit_are_refused(self, settings):
+        settings.security.rateLimitRequests = 2
+        client = make_settings_server(settings).app.test_client()
+
+        assert client.get("/").status_code == 302
+        assert client.get("/").status_code == 302
+
+        refused = client.get("/")
+        assert refused.status_code == 429
+        assert refused.headers["Retry-After"].isdigit()
+
+    def test_login_is_exempt(self, settings):
+        """LoginAttemptTracker owns login throttling, so the limiter skips it."""
+        settings.security.rateLimitRequests = 1
+        client = make_settings_server(settings).app.test_client()
+
+        assert client.get("/").status_code == 302
+        assert client.get("/").status_code == 429
+
+        assert client.get("/login").status_code == 200
+        assert client.get("/login").status_code == 200
+
+    def test_disabled_limiter_never_refuses(self, settings):
+        settings.security.rateLimitEnabled = False
+        settings.security.rateLimitRequests = 1
+        client = make_settings_server(settings).app.test_client()
+
+        assert [client.get("/").status_code for _ in range(5)] == [302] * 5
+
+
+class TestNoTimerThreads:
+    def test_serving_requests_starts_no_timer_threads(self, settings, monkeypatch):
+        """Limiter storage must not spawn a threading.Timer per request."""
+        timers = []
+        real_timer = threading.Timer
+
+        def recording_timer(*args, **kwargs):
+            timers.append(args)
+            return real_timer(*args, **kwargs)
+
+        monkeypatch.setattr(threading, "Timer", recording_timer)
+
+        client = make_settings_server(settings).app.test_client()
+        client.get("/login")
+        client.get("/")
+
+        assert timers == []
+        assert [t for t in threading.enumerate() if isinstance(t, real_timer)] == []
+
+
+class TestStreamShutdown:
+    def test_close_wakes_a_waiting_stream(self, auth_client, web_app_factory):
+        """A stream blocked in its 30 s wait returns as soon as the server closes."""
+        response = auth_client.get("/stream", buffered=False)
+        try:
+            next(response.response)  # initial snapshot; the stream is now waiting
+            done = threading.Event()
+
+            def read_next():
+                try:
+                    next(response.response)
+                except StopIteration:
+                    pass
+                done.set()
+
+            reader = threading.Thread(target=read_next, daemon=True)
+            reader.start()
+            time.sleep(0.05)  # let the reader block in the stream's wait
+
+            started = time.monotonic()
+            web_app_factory.close()
+
+            assert done.wait(timeout=5)
+            assert time.monotonic() - started < 1
+        finally:
+            response.close()
+
+
+class TestStartOnExit:
+    def test_on_exit_is_called_when_the_server_stops(self, settings):
+        import socket
+
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            settings.web.port = probe.getsockname()[1]
+        server = make_settings_server(settings)
+        exited = threading.Event()
+
+        server.start(on_exit=exited.set)
+        try:
+            assert server.is_serving() is True
+        finally:
+            server.close()
+
+        assert exited.wait(timeout=5)

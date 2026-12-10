@@ -26,7 +26,6 @@ a = Analysis(
         (str(repo_file), "."),
     ],
     hiddenimports=[
-        "flask_limiter",
         "flask_login",
         "flask_wtf",
         "psutil",

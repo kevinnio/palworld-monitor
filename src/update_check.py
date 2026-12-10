@@ -1,11 +1,11 @@
 """A background check for a newer monitor release on GitHub.
 
-The check runs at startup and then once per ``updateCheck.checkInterval``, on a
-daemon thread with a short timeout, so it never blocks or delays startup. It
-never raises: offline, rate-limited, and malformed responses all resolve to no
-notice, and a failed request keeps the last notice the worker published. Exactly
-one request to the public releases API per check, with no identifiers and no
-telemetry.
+The check runs at startup and then once per ``updateCheck.checkInterval`` on the
+lifecycle runtime's shared aux worker, which gives it a short HTTP timeout and
+adds no thread of its own. It never raises: offline, rate-limited, and malformed
+responses all resolve to no notice, and a failed request keeps the last notice
+already shown. Exactly one request to the public releases API per check, with no
+identifiers and no telemetry.
 
 A notice carries the release notes as a light list of blocks — headings, list
 items and text lines — parsed once here, so the dashboard can show what changed
@@ -29,16 +29,14 @@ from src.version import get_monitor_version, get_release_repo
 
 logger = logging.getLogger(__name__)
 
+# How long a check's HTTP request may take, so the aux worker is never held far
+# past its close budget by a stalled request.
 RELEASES_API_TIMEOUT_SECONDS = 5.0
 
 # Release notes are shown in a details element, not stored: enough to describe a
 # release, bounded so one oversized body cannot fill the dashboard snapshot.
 MAX_NOTES_CHARS = 4000
 NOTES_TRUNCATED_MARKER = "\n\n… (release notes truncated)"
-
-# How long close() waits for the check thread to notice the stop, so a release
-# check still waiting on its HTTP timeout cannot hold shutdown.
-DEFAULT_CLOSE_TIMEOUT_SECONDS = 2.0
 
 # The block kinds a release body is reduced to. A light subset of markdown is
 # recognised; everything else stays literal text, and nothing here builds markup.
@@ -379,14 +377,16 @@ def check_for_update(
     )
 
 
-class UpdateCheckWorker:
-    """Checks for a newer release at startup, then every configured interval.
+class MonitorUpdateCheck:
+    """Checks for a newer release and hands a changed notice to the dashboard.
 
-    The loop publishes a notice only when one appears or its release tag
-    changes, so a quiet tick writes no log line and broadcasts nothing. A check
-    that fails leaves the last published notice in place. ``close()`` sets the
-    stop event and joins the thread with a budget, so shutdown is not held by an
-    in-flight HTTP timeout; the thread is a daemon either way.
+    It owns no thread: the lifecycle runtime's aux worker calls :meth:`run_once`
+    once as it starts, then again every ``updateCheck.checkInterval``. A notice
+    is published only when one appears or its release tag changes, so a quiet
+    tick writes no log line and broadcasts nothing, and a failed request leaves
+    the last notice in place. :meth:`close` marks the check finished before the
+    runtime joins the aux worker, so a check that completes during shutdown is
+    dropped instead of landing in a dashboard that is closing.
     """
 
     def __init__(
@@ -395,7 +395,6 @@ class UpdateCheckWorker:
         on_notice=None,
         *,
         check=None,
-        interval=None,
         timeout=RELEASES_API_TIMEOUT_SECONDS,
     ):
         self._settings = settings
@@ -404,11 +403,9 @@ class UpdateCheckWorker:
         self._check = check or (
             lambda: check_for_update(repo=get_release_repo(), timeout=self._timeout)
         )
-        self._interval = interval
-        self._stop = threading.Event()
         self._lock = threading.Lock()
         self._notice = None
-        self.thread = None
+        self._closed = False
 
     @property
     def notice(self):
@@ -416,36 +413,19 @@ class UpdateCheckWorker:
         with self._lock:
             return self._notice
 
-    def start(self):
-        """Start the check thread. Returns it so callers can join it."""
-        if self.thread is not None and self.thread.is_alive():
-            return self.thread
-        self.thread = threading.Thread(
-            target=self._run, name="monitor-update-check", daemon=True
-        )
-        self.thread.start()
-        return self.thread
+    def close(self):
+        """Stop publishing: a check that finishes afterwards is dropped."""
+        with self._lock:
+            self._closed = True
 
-    def close(self, timeout=DEFAULT_CLOSE_TIMEOUT_SECONDS):
-        """Ask the loop to stop and join its thread, waiting only *timeout*."""
-        self._stop.set()
-        thread = self.thread
-        if thread is None or thread is threading.current_thread():
-            return
-        thread.join(timeout=timeout)
-        if thread.is_alive():
-            logger.warning("The monitor release check did not stop in time")
-
-    def check_once(self):
+    def run_once(self) -> bool:
         """Run one check and publish a newly seen release. True when published."""
         try:
             notice = self._check()
         except Exception:
             logger.exception("Monitor release check failed")
             return False
-        # A check that finished after close() began is not published: the
-        # dashboard it would report to is closing or closed.
-        if notice is None or self._stop.is_set():
+        if notice is None:
             return False
         return self._publish(notice)
 
@@ -453,9 +433,12 @@ class UpdateCheckWorker:
         """Publish *notice* when it is new, and report whether it was.
 
         A tick that finds the release already shown is silent: no log line and
-        no notification to the dashboard.
+        no notification to the dashboard. A check that finished after close()
+        began is not published, whatever it found.
         """
         with self._lock:
+            if self._closed:
+                return False
             previous = self._notice
             if previous is not None and previous.latest == notice.latest:
                 return False
@@ -473,24 +456,11 @@ class UpdateCheckWorker:
                 logger.exception("The monitor update notice could not be shown")
         return True
 
-    def _delay(self) -> float:
-        if self._interval is not None:
-            return max(float(self._interval), 0.0)
-        try:
-            configured = float(self._settings.updateCheck.checkInterval)
-        except (AttributeError, TypeError, ValueError):
-            configured = 86400.0
-        return max(configured, 1.0)
 
-    def _run(self):
-        while not self._stop.is_set():
-            self.check_once()
-            if self._stop.wait(self._delay()):
-                return
-
-
-def start_update_check(settings, on_notice=None, **kwargs):
-    """Build and start the release-check worker; returns it for the caller."""
-    worker = UpdateCheckWorker(settings, on_notice, **kwargs)
-    worker.start()
-    return worker
+def release_check_interval(settings) -> float:
+    """Seconds between checks: ``updateCheck.checkInterval``, never below one."""
+    try:
+        configured = float(settings.updateCheck.checkInterval)
+    except (AttributeError, TypeError, ValueError):
+        configured = 86400.0
+    return max(configured, 1.0)

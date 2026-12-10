@@ -15,9 +15,9 @@
 
 import contextlib
 import logging
+import selectors
 import socket
 import threading
-import time
 from typing import Optional
 
 from src.events import EventBus, Event
@@ -27,6 +27,8 @@ from src.palworld_control import PalWorldController
 # Known Palworld client UDP handshake prefixes (tracked in
 # test/fixtures/client_probe_packets.yaml).
 PLAYER_CONNECTION_PREFIXES = (b"\x09\x08\x00",)
+# How long the embedded listener waits before retrying a port it cannot bind.
+BIND_RETRY_SECONDS = 2.0
 
 
 class AutoStartManager:
@@ -46,7 +48,35 @@ class AutoStartManager:
         self._subscribed = False
         # The newest SERVER_UPDATE revision answered; an older one is stale.
         self._last_update_revision = None
+        # When attached to a LifecycleRuntime the detection worker owns the
+        # socket wait: this manager only keeps the armed state and wakes it.
+        self._wake_embedded = None
+        self._armed = False
+        self._bind_due_at = None
+        # The standalone fallback's wake pair, so its selector never polls.
+        self._wake_sender = None
         self._subscribe()
+
+    def attach_runtime(self, wake):
+        """Run inside the lifecycle detection worker: no listener thread.
+
+        *wake* is called whenever the armed state changes, so the detection
+        worker re-evaluates its selector registration immediately instead of
+        waiting for its next observation.
+        """
+        self._wake_embedded = wake
+        with self._lock:
+            self._armed = False
+            self._bind_due_at = None
+        if self.sock is not None:
+            # A standalone listener may still be running; the detection worker
+            # takes the socket over from here.
+            self.stop_listen_thread()
+
+    def _wake(self):
+        wake = self._wake_embedded
+        if wake is not None:
+            wake()
 
     def _subscribe(self):
         if self._subscribed:
@@ -106,36 +136,30 @@ class AutoStartManager:
         return sock
 
     def open_palworld_port_socket(self):
-        """Open socket before listen. Thread-safe."""
+        """Try to bind the game port once. Thread-safe.
+
+        A failure is returned immediately; the embedded detection worker
+        retries on its own deadline, and the standalone listener stops.
+        """
         palworld_server_port = self._settings.palserver.port
-        max_retries = 5
-        retry_delay = 2
+        try:
+            new_sock = self._new_udp_socket()
+            new_sock.bind(("0.0.0.0", palworld_server_port))
+            new_sock.setblocking(False)
+        except Exception as e:
+            logging.error(
+                f"Palworld port {palworld_server_port} is still in use. "
+                f"Cannot bind to port: {e}"
+            )
+            return False
 
-        for attempt in range(max_retries):
-            try:
-                new_sock = self._new_udp_socket()
-                new_sock.bind(("0.0.0.0", palworld_server_port))
-                # Closing a UDP socket need not wake recvfrom on every OS.
-                new_sock.settimeout(0.2)
-
-                with self._lock:
-                    if self.is_aborting:
-                        new_sock.close()
-                        return False
-                    self.sock = new_sock
-                    self.is_aborting = False
-                return True
-            except Exception as e:
-                if attempt < max_retries - 1:
-                    logging.error(
-                        f"Palworld port {palworld_server_port} is still in use. Cannot bind to port: {e}"
-                    )
-                    time.sleep(retry_delay)
-                    continue
-                else:
-                    logging.exception("Error opening PalWorld port socket")
-                    return False
-        return False
+        with self._lock:
+            if self.is_aborting:
+                new_sock.close()
+                return False
+            self.sock = new_sock
+            self.is_aborting = False
+        return True
 
     def close_palworld_port_socket(self, *, abort=True):
         """Close socket. Thread-safe."""
@@ -162,31 +186,154 @@ class AutoStartManager:
                 sock = self.sock
             if sock is None:
                 return False
+
+            selector = selectors.DefaultSelector()
+            wake_read = wake_write = None
+            try:
+                try:
+                    wake_read, wake_write = socket.socketpair()
+                    wake_read.setblocking(False)
+                    wake_write.setblocking(False)
+                    self._wake_sender = wake_write
+                    selector.register(wake_read, selectors.EVENT_READ, "wake")
+                    selector.register(sock, selectors.EVENT_READ, "udp")
+                except (AttributeError, KeyError, OSError, TypeError, ValueError):
+                    # A stand-in socket (tests), or one closed meanwhile.
+                    return self._read_player_packet(sock, retry_on_timeout=True)
+
+                if self.is_aborting:
+                    return False
+                for key, _mask in selector.select():
+                    if key.data == "wake":
+                        self._drain_wake(key.fileobj)
+                        return False
+                    try:
+                        data, _addr = sock.recvfrom(1024)
+                    except (BlockingIOError, socket.timeout):
+                        continue
+                    except OSError as e:
+                        if self.is_aborting:
+                            logging.debug(f"Auto-start listener closed: {e}")
+                        else:
+                            logging.exception("Error in wait_for_player_connection")
+                        return False
+                    if self._is_player_connection_packet(data):
+                        logging.info(
+                            "A player is attempting to connect. "
+                            "Starting Palworld Server..."
+                        )
+                        return True
+            except (OSError, TypeError, ValueError):
+                # A stand-in socket (tests) the platform select cannot poll.
+                return self._read_player_packet(sock, retry_on_timeout=True)
+            finally:
+                self._wake_sender = None
+                selector.close()
+                for wake in (wake_read, wake_write):
+                    if wake is not None:
+                        wake.close()
+        return False
+
+    def _read_player_packet(self, sock, retry_on_timeout=False):
+        """Read from a socket the selector cannot register."""
+        while True:
             try:
                 data, _addr = sock.recvfrom(1024)
-                if self._is_player_connection_packet(data):
-                    logging.info(
-                        "A player is attempting to connect. Starting Palworld Server..."
-                    )
-                    return True
-            except socket.timeout:
-                continue
+            except (BlockingIOError, socket.timeout):
+                if retry_on_timeout:
+                    continue
+                return False
             except OSError as e:
-                # Closing the socket from another thread (server started
-                # manually) is the normal way this listener shuts down.
                 if self.is_aborting:
                     logging.debug(f"Auto-start listener closed: {e}")
-                    return False
-                logging.exception("Error in wait_for_player_connection")
+                else:
+                    logging.exception("Error in wait_for_player_connection")
                 return False
             except Exception:
                 logging.exception("Error in wait_for_player_connection")
                 return False
-        return False
+            if self._is_player_connection_packet(data):
+                logging.info(
+                    "A player is attempting to connect. Starting Palworld Server..."
+                )
+                return True
+            return False
 
     def _is_player_connection_packet(self, data):
         """Check if the received data is a player connection packet."""
         return data.startswith(PLAYER_CONNECTION_PREFIXES)
+
+    # ------------------------------------------------------------------
+    # State used by the lifecycle detection worker (embedded mode)
+    # ------------------------------------------------------------------
+
+    def is_armed(self):
+        return self._armed and not self.is_aborting
+
+    def bind_due(self, now):
+        """Whether an armed listener is waiting to retry the game port."""
+        with self._lock:
+            return (
+                self._armed
+                and self.sock is None
+                and self._bind_due_at is not None
+                and now >= self._bind_due_at
+            )
+
+    def bind_due_at(self):
+        with self._lock:
+            if not self._armed or self.sock is not None:
+                return None
+            return self._bind_due_at
+
+    def note_bind_failure(self, now):
+        with self._lock:
+            if self._armed and self.sock is None:
+                self._bind_due_at = now + BIND_RETRY_SECONDS
+
+    def handle_readable_socket(self):
+        """Handle one readable game-port datagram (detection worker)."""
+        with self._lock:
+            sock = self.sock
+        if sock is None:
+            return False
+        try:
+            data, _addr = sock.recvfrom(1024)
+        except (BlockingIOError, socket.timeout):
+            return False
+        except OSError as e:
+            if self.is_aborting:
+                logging.debug(f"Auto-start listener closed: {e}")
+                return False
+            logging.exception("Error in the auto-start listener")
+            return False
+        if not self._is_player_connection_packet(data):
+            return False
+
+        logging.info("A player is attempting to connect. Starting Palworld Server...")
+        # Release the port before launch and stay disarmed unless the start is
+        # rejected; a committed start stops the listener through its event.
+        with self._lock:
+            self._armed = False
+            self._bind_due_at = None
+        self.close_palworld_port_socket(abort=False)
+        if self.controller is None or self.controller.start_server():
+            return True
+        self.listen_palworld_access()
+        return False
+
+    # ------------------------------------------------------------------
+    # The standalone listener (no lifecycle runtime attached)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _drain_wake(sock):
+        while True:
+            try:
+                if not sock.recv(4096):
+                    return
+            except (BlockingIOError, OSError):
+                return
 
     def listen_palworld_access_core(self):
         """Listen while stopped, re-arming when a start request is rejected."""
@@ -202,14 +349,23 @@ class AutoStartManager:
                 self.close_palworld_port_socket()
                 return
 
-            # Release the port before launch. A rejected start has no committed
-            # lifecycle transition, so this same thread must arm the listener again.
+            # Release the port before launch. A rejected start has no
+            # committed lifecycle transition, so arm the listener again.
             self.close_palworld_port_socket(abort=False)
             if self.controller.start_server():
                 return
 
     def listen_palworld_access(self, data=None):
         """Start listening for PalWorld access."""
+        if self._wake_embedded is not None:
+            # The detection worker owns the wait: only mark the listener armed.
+            with self._lock:
+                self.is_aborting = False
+                self._armed = True
+                self._bind_due_at = 0.0
+            self._wake()
+            return
+
         # Stop any existing listen thread
         self.stop_listen_thread()
 
@@ -227,11 +383,27 @@ class AutoStartManager:
         self.listen_thread.start()
 
     def stop_listen_thread(self, data=None):
-        """Stop the listen thread if it's running."""
+        """Stop listening, whether the runtime owns the wait or a thread does."""
+        if self._wake_embedded is not None:
+            with self._lock:
+                self.is_aborting = True
+                self._armed = False
+                self._bind_due_at = None
+                sock = self.sock
+                self.sock = None
+            if sock is not None:
+                with contextlib.suppress(OSError):
+                    sock.close()
+            self._wake()
+            return
+
         if self.listen_thread and self.listen_thread.is_alive():
             logging.debug("Stopping auto-start listen thread...")
             self.is_aborting = True
-            self.close_palworld_port_socket()
+            sender = self._wake_sender
+            if sender is not None:
+                with contextlib.suppress(OSError):
+                    sender.send(b"\0")
 
             # Don't join if we're in the same thread to avoid deadlock
             if threading.current_thread() != self.listen_thread:
@@ -239,5 +411,6 @@ class AutoStartManager:
             else:
                 logging.debug("Skipping thread join to avoid deadlock")
 
-            self.listen_thread = None
             logging.debug("Auto-start listen thread stopped.")
+        self.close_palworld_port_socket()
+        self.listen_thread = None

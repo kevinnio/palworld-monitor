@@ -21,14 +21,17 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from src.cli import apply_overrides, parse_args
 from src.logging_setup import (
+    BACKUP_SWEEP_INTERVAL_SECONDS,
     LOG_FILE_NAME,
     LogConfig,
     _APP_HANDLER_FLAG,
+    _GzipRotatingFileHandler,
     _absolute,
     _log_config,
     _release_app_handlers,
     _resolve_log_dir,
     configure_logging,
+    sweep_log_backups,
 )
 from src.main import (
     APP_DIR_ENV,
@@ -99,6 +102,28 @@ def backup(index, compressed=True):
     return f"{LOG_FILE_NAME}.{index}{'.gz' if compressed else ''}"
 
 
+def app_file_handler():
+    """The gzip rotating handler installed on the root logger, if any."""
+    return next(
+        (
+            handler
+            for handler in logging.getLogger().handlers
+            if isinstance(handler, _GzipRotatingFileHandler)
+        ),
+        None,
+    )
+
+
+def write_expired_backup(sandbox):
+    """Create a backup that is far past a 30-day retention, and return its path."""
+    path = os.path.join(sandbox.log_dir, backup(1))
+    with gzip.open(path, "wt", encoding="utf-8") as handle:
+        handle.write("long gone")
+    old = time.time() - 40 * 86400
+    os.utime(path, (old, old))
+    return path
+
+
 @pytest.fixture
 def logging_sandbox(tmp_path, monkeypatch):
     """Configure logging for a test, then restore the root logger.
@@ -165,6 +190,11 @@ class TestAppendsAndConsole:
             logging_sandbox.log_dir, LOG_FILE_NAME
         )
         assert logging.getLogger().level == logging.INFO
+
+    def test_configure_logging_starts_no_sweep_thread(self, logging_sandbox):
+        configure_logging(config_for(logging_sandbox.log_dir))
+
+        assert not [t for t in threading.enumerate() if t.name == "palworld-log-sweep"]
 
     def test_a_released_handler_does_not_reopen_the_file(self, logging_sandbox):
         configure_logging(config_for(logging_sandbox.log_dir))
@@ -335,25 +365,39 @@ class TestRotationAndCompression:
 
         assert backup(1) not in logging_sandbox.log_files()
 
-    def test_the_sweep_runs_without_any_record(self, logging_sandbox, monkeypatch):
-        # The interval is read when the sweep thread starts waiting, so patch it
-        # before configuring.
-        monkeypatch.setattr("src.logging_setup.BACKUP_SWEEP_INTERVAL_SECONDS", 0.05)
+    def test_the_sweep_runs_without_any_record(self, logging_sandbox):
+        # A file far too large to rotate: only a sweep can prune it, and no
+        # record is logged between configuring and the sweep.
         configure_logging(
             config_for(logging_sandbox.log_dir, max_bytes=10_000_000, retention_days=30)
         )
-        # Created after the handler exists, so only the timer can remove it:
-        # no record is logged, and the file is far too large to rotate.
-        expired = os.path.join(logging_sandbox.log_dir, backup(1))
-        with gzip.open(expired, "wt", encoding="utf-8") as handle:
-            handle.write("long gone")
-        old = time.time() - 40 * 86400
-        os.utime(expired, (old, old))
+        expired = write_expired_backup(logging_sandbox)
+        handler = app_file_handler()
+        due = handler._last_sweep + BACKUP_SWEEP_INTERVAL_SECONDS + 1
 
-        deadline = time.time() + 3
-        while time.time() < deadline and os.path.exists(expired):
-            time.sleep(0.02)
+        # Before the interval elapses, nothing is pruned.
+        assert sweep_log_backups(now=due - 2) == 0
+        assert os.path.exists(expired)
 
+        # Once it has, the housekeeping call removes the expired backup.
+        assert sweep_log_backups(now=due) == 1
+        assert not os.path.exists(expired)
+
+    def test_a_record_prunes_expired_backups_once_the_interval_elapses(
+        self, logging_sandbox
+    ):
+        configure_logging(
+            config_for(logging_sandbox.log_dir, max_bytes=10_000_000, retention_days=30)
+        )
+        expired = write_expired_backup(logging_sandbox)
+        handler = app_file_handler()
+
+        # Swept at startup, so this record comes far too soon to prune.
+        logging.info("before the interval")
+        assert os.path.exists(expired)
+
+        handler._last_sweep -= BACKUP_SWEEP_INTERVAL_SECONDS + 1
+        logging.info("after the interval")
         assert not os.path.exists(expired)
 
     def test_size_is_measured_in_bytes_not_characters(self, logging_sandbox):
