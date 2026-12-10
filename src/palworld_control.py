@@ -72,9 +72,29 @@ class PalWorldController:
             player_manager=player_manager,
         )
 
-    def start(self):
-        """Start the supervisor and its workers. Idempotent."""
-        self._runtime.start()
+    def start(self, inline_lifecycle=False):
+        """Start the supervisor workers. Idempotent.
+
+        With *inline_lifecycle* the caller runs the supervisor loop through
+        :meth:`run_lifecycle_until`; otherwise it runs on its own thread.
+        """
+        self._runtime.start(inline_lifecycle=inline_lifecycle)
+
+    def run_lifecycle_until(self, stop_event, poll_callback=None):
+        """Run the lifecycle loop on the calling thread when started inline."""
+        return self._runtime.run_lifecycle_until(stop_event, poll_callback)
+
+    def set_startup_update_check(self, callback):
+        """Run the one-shot release check on the lifecycle aux worker."""
+        self._runtime.set_startup_update_check(callback)
+
+    def set_auto_start_manager(self, manager):
+        """Fold the auto-start listener into the detection worker."""
+        self._runtime.set_auto_start_manager(manager)
+
+    def set_housekeeping(self, callback, interval_seconds):
+        """Run periodic housekeeping on the lifecycle aux worker."""
+        self._runtime.set_housekeeping(callback, interval_seconds)
 
     def close(self):
         """Stop the workers and release process resources. Idempotent."""
@@ -95,14 +115,15 @@ class PalWorldController:
     def set_server_update_monitor(self, monitor):
         """Wire the build-check poller: its results and its post-apply recheck."""
         self._update_monitor = monitor
+        self._runtime.set_server_update_monitor(monitor)
         self._supervisor.set_update_applied_listener(monitor.request_check)
 
     def report_server_update_status(self, status):
         """Hand one finished build check to the lifecycle thread.
 
-        The check runs on its own timer thread, but only the lifecycle thread
-        writes supervisor state and publishes it, so the result is submitted
-        like any other observation rather than applied here.
+        The check runs on the lifecycle aux worker, but only the lifecycle
+        thread writes supervisor state and publishes it, so the result is
+        submitted like any other observation rather than applied here.
         """
         self._runtime.submit_observation(
             ServerUpdateCheck(

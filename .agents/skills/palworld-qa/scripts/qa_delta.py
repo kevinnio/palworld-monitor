@@ -38,8 +38,8 @@ AREAS = (
     ),
     (
         "web-ui",
-        ("src/web_server.py", "src/templates/", "src/static/"),
-        "H1–H10, E7–E9, E25–E29, E31–E33, E47, E48, E52–E55",
+        ("src/web_server.py", "src/auth.py", "src/templates/", "src/static/"),
+        "H1–H10, E7–E9, E13, E25–E29, E31–E33, E47, E48, E52–E55",
     ),
     (
         "players-bans",
@@ -62,6 +62,7 @@ AREAS = (
         "telemetry-build",
         (
             "src/version.py",
+            "src/update_check.py",
             "build_exe.py",
             "palworld-monitor.spec",
             ".github/workflows/release.yml",

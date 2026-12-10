@@ -1004,6 +1004,7 @@ class ServerUpdateMonitor:
         self._timeout = timeout
         self._stop = threading.Event()
         self._wake = threading.Event()
+        self._wake_callback = None
         self._process = None
         self._process_lock = threading.Lock()
         self.thread = None
@@ -1015,6 +1016,14 @@ class ServerUpdateMonitor:
         )
         self.thread.start()
         return self.thread
+
+    def attach_wake(self, callback):
+        """Let an owner-managed worker supply the wake-up for a requested check.
+
+        The lifecycle aux worker drives :meth:`run_one_check` itself; without a
+        callback the standalone thread's own event is the only wake-up.
+        """
+        self._wake_callback = callback
 
     def stop(self, *, timeout=None):
         """End the loop, kill an in-flight check, and join its thread.
@@ -1037,6 +1046,41 @@ class ServerUpdateMonitor:
     def request_check(self):
         """Wake the loop so the next check runs now."""
         self._wake.set()
+        callback = self._wake_callback
+        if callback is not None:
+            callback()
+
+    def check_requested(self):
+        """Whether a check was requested, clearing the request."""
+        if self._wake.is_set():
+            self._wake.clear()
+            return True
+        return False
+
+    def next_check_delay(self):
+        """Seconds until the next periodic check."""
+        return max(int(self._settings.serverUpdate.checkInterval or 0), 1)
+
+    def run_one_check(self):
+        """Run one check and report it, on the calling thread.
+
+        Returns the status, or ``None`` when the monitor is stopping or the
+        check raised. A result that finishes after ``stop()`` began is not
+        reported: the controller it would report to is closing or closed.
+        """
+        if self._stop.is_set():
+            return None
+        try:
+            status = self._check()
+        except Exception:
+            logger.exception("PalServer build check failed")
+            return None
+        if not self._stop.is_set():
+            try:
+                self._report(status)
+            except Exception:
+                logger.exception("PalServer build status report failed")
+        return status
 
     def check_now(self):
         """Run one check and report it, on the calling thread."""
@@ -1081,20 +1125,8 @@ class ServerUpdateMonitor:
 
     def _run(self):
         while not self._stop.is_set():
-            try:
-                status = self._check()
-            except Exception:
-                logger.exception("PalServer build check failed")
-                status = None
-            # A check that finished after stop() began is not reported: the
-            # controller it would report to is closing or closed.
-            if status is not None and not self._stop.is_set():
-                try:
-                    self._report(status)
-                except Exception:
-                    logger.exception("PalServer build status report failed")
-            delay = int(self._settings.serverUpdate.checkInterval or 0)
-            self._wake.wait(max(delay, 1))
+            self.run_one_check()
+            self._wake.wait(self.next_check_delay())
             self._wake.clear()
 
 

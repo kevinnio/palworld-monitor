@@ -2,7 +2,7 @@
 Tests for the auth module.
 """
 
-from src.auth import User, LoginAttemptTracker
+from src.auth import User, LoginAttemptTracker, RateLimiter
 
 
 class TestUser:
@@ -166,3 +166,90 @@ class TestLoginAttemptTracker:
 
         # Only the new attempt counts, not the expired one.
         assert tracker.get_remaining_attempts("192.168.1.1") == 4
+
+
+class TestRateLimiter:
+    """Sliding-window limiter with a fake clock and no threads."""
+
+    @staticmethod
+    def make_limiter(max_requests=2, window_seconds=60, enabled=True):
+        now = [0.0]
+        limiter = RateLimiter(
+            max_requests=max_requests,
+            window_seconds=window_seconds,
+            enabled=enabled,
+            clock=lambda: now[0],
+        )
+        return limiter, now
+
+    def test_allows_up_to_the_limit_then_refuses(self):
+        limiter, _now = self.make_limiter(max_requests=2)
+
+        assert limiter.allow("1.2.3.4") is True
+        assert limiter.allow("1.2.3.4") is True
+        assert limiter.allow("1.2.3.4") is False
+
+    def test_keys_are_counted_separately(self):
+        limiter, _now = self.make_limiter(max_requests=1)
+
+        assert limiter.allow("1.2.3.4") is True
+        assert limiter.allow("1.2.3.4") is False
+        assert limiter.allow("5.6.7.8") is True
+
+    def test_window_slides(self):
+        limiter, now = self.make_limiter(max_requests=1, window_seconds=10)
+
+        assert limiter.allow("1.2.3.4") is True
+        assert limiter.allow("1.2.3.4") is False
+
+        now[0] = 10.0
+        assert limiter.allow("1.2.3.4") is True
+
+    def test_refused_request_does_not_extend_the_window(self):
+        limiter, now = self.make_limiter(max_requests=1, window_seconds=10)
+
+        assert limiter.allow("1.2.3.4") is True
+        now[0] = 5.0
+        assert limiter.allow("1.2.3.4") is False
+
+        now[0] = 10.0
+        assert limiter.allow("1.2.3.4") is True
+
+    def test_disabled_always_allows(self):
+        limiter, _now = self.make_limiter(max_requests=1, enabled=False)
+
+        assert [limiter.allow("1.2.3.4") for _ in range(5)] == [True] * 5
+
+    def test_retry_after_reports_the_wait(self):
+        limiter, now = self.make_limiter(max_requests=1, window_seconds=10)
+
+        assert limiter.retry_after("1.2.3.4") == 0
+        assert limiter.allow("1.2.3.4") is True
+        assert limiter.retry_after("1.2.3.4") == 10
+
+        now[0] = 4.0
+        assert limiter.retry_after("1.2.3.4") == 6
+
+        now[0] = 10.0
+        assert limiter.retry_after("1.2.3.4") == 0
+
+    def test_expired_keys_are_dropped(self):
+        limiter, now = self.make_limiter(max_requests=5, window_seconds=10)
+
+        limiter.allow("1.2.3.4")
+        assert "1.2.3.4" in limiter._hits
+
+        now[0] = 10.0
+        assert limiter.retry_after("1.2.3.4") == 0
+        assert limiter._hits == {}
+
+    def test_growing_table_is_swept_of_stale_keys(self):
+        limiter, now = self.make_limiter(max_requests=5, window_seconds=10)
+        limiter.SWEEP_THRESHOLD = 2
+
+        limiter.allow("old-1")
+        limiter.allow("old-2")
+        now[0] = 10.0
+        limiter.allow("new-3")
+
+        assert set(limiter._hits) == {"new-3"}

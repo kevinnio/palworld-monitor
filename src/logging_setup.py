@@ -16,7 +16,6 @@ import logging.handlers
 import os
 import shutil
 import sys
-import threading
 import time
 from dataclasses import dataclass
 
@@ -31,8 +30,9 @@ LOG_FILE_NAME = "palworld-monitor.log"
 LOG_FORMAT = "%(asctime)s - %(levelname)s - %(message)s"
 LOG_DIR_NAME = "logs"
 DEFAULT_LOG_LEVEL = "INFO"
-# Backups are swept at startup, after every rollover, and at most this often in
-# between, so a quiet server still prunes what it stopped rotating long ago.
+# Backups are swept at startup, after every rollover, and at most this often
+# otherwise (lazily on a record, or from `sweep_log_backups()`), so a quiet
+# server still prunes what it stopped rotating long ago.
 BACKUP_SWEEP_INTERVAL_SECONDS = 3600
 # A failed rollover (a backup held open by an antivirus or backup tool, a full
 # disk) is retried after this pause, not on every single record.
@@ -130,10 +130,12 @@ class _GzipRotatingFileHandler(logging.handlers.RotatingFileHandler):
     are shifted and pruned alongside the gzipped ones.
 
     The sweep drops backups past the count cap or older than `retention_days`.
-    It runs at startup, after every rollover, and hourly in between, so a quiet
-    server still prunes files it stopped rotating weeks ago. Rotation runs under
-    the handler lock the logging module takes around `emit`, so it is safe with
-    the dashboard and lifecycle threads writing concurrently.
+    It runs at startup, after every rollover, and at most hourly otherwise: on
+    a logged record once the interval has passed, or from `sweep_log_backups()`
+    so a quiet server still prunes files it stopped rotating weeks ago. No
+    thread of its own. Rotation runs under the handler lock the logging module
+    takes around `emit`, so it is safe with the dashboard and lifecycle threads
+    writing concurrently.
     """
 
     # Set by `_release_app_handlers`: a stale reference must not reopen the file.
@@ -149,34 +151,32 @@ class _GzipRotatingFileHandler(logging.handlers.RotatingFileHandler):
         self.rotate = bool(rotate)
         self._rotation_blocked_until = 0.0
         self._prune_backups()
-        # Age out backups even when the app is quiet: no record, no rollover, but
-        # the old files still need to go.
-        self._sweep_stop = threading.Event()
-        self._sweep_thread = threading.Thread(
-            target=self._sweep_loop, name="palworld-log-sweep", daemon=True
-        )
-        self._sweep_thread.start()
-
-    def close(self):
-        """Stop the sweep thread, then close the file.
-
-        The thread is joined before the file is closed, so it cannot prune
-        against a handler that is shutting down.
-        """
-        self._sweep_stop.set()
-        self._sweep_thread.join(timeout=5)
-        super().close()
 
     def emit(self, record):
-        """Never reopen a file that `_release_app_handlers` already closed."""
+        """Write the record, then sweep backups if the interval has elapsed."""
         if self.closing:
             return
         super().emit(record)
+        if time.monotonic() - self._last_sweep >= BACKUP_SWEEP_INTERVAL_SECONDS:
+            self._prune_backups()
 
-    def _sweep_loop(self):
-        while not self._sweep_stop.wait(BACKUP_SWEEP_INTERVAL_SECONDS):
-            with self.lock:
-                self._prune_backups()
+    def prune_if_due(self, now=None):
+        """Sweep backups if `BACKUP_SWEEP_INTERVAL_SECONDS` has passed.
+
+        Returns True when this call swept, so a caller can report how many
+        handlers did work on a server that logged nothing.
+        """
+        if self.closing:
+            return False
+        with self.lock:
+            if self.closing:
+                return False
+            current = time.monotonic() if now is None else now
+            if current - self._last_sweep < BACKUP_SWEEP_INTERVAL_SECONDS:
+                return False
+            self._prune_backups()
+            self._last_sweep = current
+            return True
 
     def shouldRollover(self, record):
         """Roll when *this* record would push the whole file past maxBytes."""
@@ -280,8 +280,10 @@ class _GzipRotatingFileHandler(logging.handlers.RotatingFileHandler):
 
         Counting files rather than indices is what bounds the folder when plain
         and gzipped backups coexist after a compression toggle: two files can
-        share an index, and both count against the cap.
+        share an index, and both count against the cap. Records when the sweep
+        ran, so the interval-based lazy sweep knows when it is next due.
         """
+        self._last_sweep = time.monotonic()
         directory, base = os.path.split(self.baseFilename)
         cutoff = None
         if self.retention_days > 0:
@@ -325,6 +327,22 @@ class _GzipRotatingFileHandler(logging.handlers.RotatingFileHandler):
         if suffix.endswith(".gz"):
             suffix = suffix[: -len(".gz")]
         return int(suffix) if suffix.isdigit() else None
+
+
+def sweep_log_backups(now=None):
+    """Sweep every installed log handler that is due, and return how many did.
+
+    Called from the app's housekeeping worker, so backups still age out on a
+    server that writes no records at all.
+    """
+    swept = 0
+    for handler in list(logging.getLogger().handlers):
+        prune = getattr(handler, "prune_if_due", None)
+        if not isinstance(handler, _GzipRotatingFileHandler) and not callable(prune):
+            continue
+        if prune(now=now):
+            swept += 1
+    return swept
 
 
 def _log_level(name):

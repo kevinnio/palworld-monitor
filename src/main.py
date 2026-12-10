@@ -2,6 +2,7 @@
 # Copyright (c) 2024 Kevin Perez - Modified work
 
 import contextlib
+import inspect
 import logging
 import os
 import sys
@@ -24,15 +25,17 @@ from src.setup_wizard import (
 # `_absolute` is the logging module's, because the log folder is the path a user
 # supplies for logging; the app folder resolves a user-supplied path the same way.
 from src.logging_setup import (
+    BACKUP_SWEEP_INTERVAL_SECONDS,
     _absolute,
     _log_config,
     configure_logging,
+    sweep_log_backups,
 )
 from src.web_server import WebServer
 from src.shutdown import install_signal_handlers
 from src.auto_start import AutoStartManager
-from src.update_check import start_update_check
-from src.server_update import start_server_update_monitor
+from src.update_check import run_update_check
+from src.server_update import ServerUpdateMonitor
 
 SETTINGS_FILE_NAME = "settings.yaml"
 APP_DIR_ENV = "PALWORLD_MONITOR_APP_DIR"
@@ -230,22 +233,27 @@ def main():
         settings=settings,
         telemetry_enabled=settings.web.enabled,
     )
-    palworld_controller.start()
 
-    # A newer release is checked once, off the startup path: a daemon thread
-    # with a short timeout, so boot never waits on the network.
+    # Everything slow shares the one lifecycle aux worker, so these are
+    # registered before the controller starts rather than each opening a
+    # thread of its own.
     if settings.updateCheck.enabled:
-        start_update_check()
+        palworld_controller.set_startup_update_check(run_update_check)
 
-    # The PalServer build check runs on its own background timer, the same way:
-    # one check shortly after startup, then every `serverUpdate.checkInterval`.
-    # The controller re-checks right after an applied update, so the card
-    # reflects the new build without waiting out the interval.
     if settings.serverUpdate.enabled:
-        update_monitor = start_server_update_monitor(
+        update_monitor = ServerUpdateMonitor(
             settings, palworld_controller.report_server_update_status
         )
         palworld_controller.set_server_update_monitor(update_monitor)
+
+    # Keep log backups aging out on a quiet server without a dedicated sweep thread.
+    palworld_controller.set_housekeeping(
+        sweep_log_backups, BACKUP_SWEEP_INTERVAL_SECONDS
+    )
+
+    # The lifecycle loop runs on this thread for the app's lifetime; the
+    # workers (detection, roster polling, process I/O, aux) stay on theirs.
+    palworld_controller.start(inline_lifecycle=True)
 
     run_app(palworld_controller, process_manager, bus, settings)
 
@@ -273,6 +281,7 @@ def run_app(
         auto_start_manager = AutoStartManager(
             palworld_controller, bus=bus, settings=settings
         )
+        palworld_controller.set_auto_start_manager(auto_start_manager)
         # The supervisor reports STOPPED until its first scan; never bind the
         # game port while an undiscovered server may already hold it.
         if process_manager.find_process_identity("PalServer") is None:
@@ -305,13 +314,56 @@ def run_app(
     try:
         if settings.web.enabled:
             print_web_link(settings.web.port)
+            dashboard_stopped = threading.Event()
+
+            def on_dashboard_exit():
+                if not stop_requested.is_set():
+                    dashboard_stopped.set()
+                    stop_requested.set()
+
+            def dashboard_serving():
+                if not dashboard_stopped.is_set() and web_server.is_serving():
+                    return True
+                dashboard_stopped.set()
+                return False
+
             web_server = WebServer(palworld_controller, bus=bus, settings=settings)
-            web_server.start()
-            wait_until_closed(stop_requested, web_server)
+            _start_web_server(web_server, on_dashboard_exit)
+            if not drive_lifecycle(
+                palworld_controller, stop_requested, dashboard_serving
+            ):
+                wait_until_closed(stop_requested, web_server)
+            if dashboard_stopped.is_set():
+                logging.error("The dashboard stopped serving; stopping the monitor.")
         else:
-            wait_for_shutdown(stop_requested)
+            logging.info("Web server disabled; monitoring headless. Ctrl+C to stop.")
+            if not drive_lifecycle(palworld_controller, stop_requested):
+                wait_for_shutdown(stop_requested)
     finally:
         close_app_once()
+
+
+def _start_web_server(web_server, on_exit):
+    """Start *web_server*, passing *on_exit* when its ``start`` accepts it."""
+    accepts_on_exit = False
+    with contextlib.suppress(TypeError, ValueError):
+        accepts_on_exit = "on_exit" in inspect.signature(web_server.start).parameters
+    if accepts_on_exit:
+        web_server.start(on_exit=on_exit)
+    else:
+        web_server.start()
+
+
+def drive_lifecycle(palworld_controller, stop_requested, poll_callback=None):
+    """Run the supervisor on this thread when the controller was started inline.
+
+    Returns False for a controller that keeps its own lifecycle thread (or a
+    stand-in without the method), so `run_app()` falls back to parking.
+    """
+    runner = getattr(palworld_controller, "run_lifecycle_until", None)
+    if runner is None:
+        return False
+    return runner(stop_requested, poll_callback) is True
 
 
 def wait_until_closed(stop_requested: threading.Event, web_server):
@@ -329,7 +381,6 @@ def wait_for_shutdown(stop_requested: threading.Event):
     from `main()` would end the monitor and with it auto-start/auto-stop.
     Ctrl+C, and `systemctl stop`, end it through the app's close sequence.
     """
-    logging.info("Web server disabled; monitoring headless. Ctrl+C to stop.")
     while not stop_requested.wait(0.5):
         pass
 
