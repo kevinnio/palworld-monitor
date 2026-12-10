@@ -4,7 +4,10 @@
 """Authentication for the web admin interface."""
 
 import logging
+import math
+import threading
 import time
+from collections import deque
 
 from flask_login import UserMixin
 
@@ -15,6 +18,69 @@ class User(UserMixin):
     def __init__(self, username):
         self.id = username
         self.username = username
+
+
+class RateLimiter:
+    """Sliding-window request counter per key, with no threads of its own.
+
+    Expiry is lazy: a key's window is pruned when it is next read, and stale
+    keys are swept when the table grows, so memory stays bounded without a
+    timer thread (Flask-Limiter's memory storage started one per request).
+    """
+
+    # Sweep the whole table once it holds more keys than this.
+    SWEEP_THRESHOLD = 1024
+
+    def __init__(self, max_requests=100, window_seconds=60, enabled=True, clock=None):
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self.enabled = enabled
+        self._clock = clock or time.monotonic
+        self._hits = {}  # key -> deque of request timestamps, oldest first
+        self._lock = threading.Lock()
+
+    def allow(self, key) -> bool:
+        """Count one request for *key* and say whether it may proceed."""
+        if not self.enabled:
+            return True
+        now = self._clock()
+        with self._lock:
+            hits = self._live_hits(key, now)
+            if hits is not None and len(hits) >= self.max_requests:
+                return False
+            if hits is None:
+                hits = self._hits[key] = deque()
+            hits.append(now)
+            if len(self._hits) > self.SWEEP_THRESHOLD:
+                self._sweep(now)
+            return True
+
+    def retry_after(self, key) -> int:
+        """Whole seconds until *key*'s next request may pass; 0 when it may now."""
+        now = self._clock()
+        with self._lock:
+            hits = self._live_hits(key, now)
+            if hits is None or len(hits) < self.max_requests:
+                return 0
+            return max(0, math.ceil(hits[0] + self.window_seconds - now))
+
+    def _live_hits(self, key, now):
+        """Return *key*'s timestamps inside the window, dropping it once empty."""
+        hits = self._hits.get(key)
+        if hits is None:
+            return None
+        cutoff = now - self.window_seconds
+        while hits and hits[0] <= cutoff:
+            hits.popleft()
+        if not hits:
+            del self._hits[key]
+            return None
+        return hits
+
+    def _sweep(self, now):
+        cutoff = now - self.window_seconds
+        for key in [k for k, hits in self._hits.items() if hits[-1] <= cutoff]:
+            del self._hits[key]
 
 
 class LoginAttemptTracker:
