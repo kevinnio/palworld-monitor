@@ -205,6 +205,32 @@ function appendNoteBlocks(container, notes) {
     }
 }
 
+// The sticky fade strips need only one fact: whether notes are hidden above,
+// below, both, or neither. Each change of that answer updates one attribute,
+// and styles.css draws the gradients from it.
+const releaseNotesScrollRegions = new WeakSet();
+const RELEASE_SCROLL_SLACK = 1;
+
+function releaseNotesScrollState(region) {
+    const maxScroll = region.scrollHeight - region.clientHeight;
+    if (maxScroll <= RELEASE_SCROLL_SLACK) return 'none';
+    if (region.scrollTop <= RELEASE_SCROLL_SLACK) return 'start';
+    if (region.scrollTop >= maxScroll - RELEASE_SCROLL_SLACK) return 'end';
+    return 'middle';
+}
+
+function syncReleaseNotesScroll(region) {
+    if (!region) return;
+    region.dataset.scroll = releaseNotesScrollState(region);
+}
+
+function bindReleaseNotesScroll(region) {
+    if (!region || releaseNotesScrollRegions.has(region)) return;
+    releaseNotesScrollRegions.add(region);
+    region.addEventListener('scroll', () => syncReleaseNotesScroll(region), { passive: true });
+    syncReleaseNotesScroll(region);
+}
+
 function buildMonitorNotesRegion(notes) {
     const region = document.createElement('div');
     region.className = 'release-notes-scroll';
@@ -213,6 +239,7 @@ function buildMonitorNotesRegion(notes) {
     region.setAttribute('aria-label', 'Release notes');
     region.dataset.notes = JSON.stringify(notes);
     appendNoteBlocks(region, notes);
+    bindReleaseNotesScroll(region);
     return region;
 }
 
@@ -303,6 +330,10 @@ function updateMonitorReleaseDialog(dialog, info) {
         }
     }
 
+    // Notes replaced in place, or added after the dialog was built, get the
+    // same scroll state a fresh region would, in the same pass.
+    syncReleaseNotesScroll(dialog.querySelector('.release-notes-scroll'));
+
     if (dialog.open && !dialog.contains(document.activeElement)) {
         const close = dialog.querySelector('[data-release-close]');
         if (close) close.focus();
@@ -314,6 +345,7 @@ function updateMonitorReleaseDialog(dialog, info) {
 function bindReleaseDialog(dialog) {
     if (!dialog || dialog.dataset.bound === 'true') return;
     dialog.dataset.bound = 'true';
+    bindReleaseNotesScroll(dialog.querySelector('.release-notes-scroll'));
     const close = () => {
         if (dialog.open) dialog.close();
     };
@@ -335,11 +367,17 @@ function openReleaseDialog(trigger) {
     if (!dialog) return;
     dialog._opener = trigger;
     if (!dialog.open && typeof dialog.showModal === 'function') dialog.showModal();
+    // A closed dialog has no layout, so its state is only real once it shows.
+    syncReleaseNotesScroll(dialog.querySelector('.release-notes-scroll'));
 }
 
 function initReleaseDialogs() {
     const dialog = byId('releaseNotesDialog');
     if (dialog) bindReleaseDialog(dialog);
+    window.addEventListener('resize', () => {
+        const open = byId('releaseNotesDialog');
+        if (open) syncReleaseNotesScroll(open.querySelector('.release-notes-scroll'));
+    });
     document.addEventListener('click', event => {
         const trigger = event.target.closest('[data-release-dialog]');
         if (!trigger) return;

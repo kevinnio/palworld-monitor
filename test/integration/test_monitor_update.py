@@ -359,3 +359,55 @@ class TestTheCard:
         assert 'id="releaseNotesDialog"' in html
         assert "Monitor v0.7.0" in html
         assert "v0.7.0" in card_region(html)
+
+
+class TestTheNotesEdges:
+    """The scroll region's edge fades.
+
+    The gradient strips are the region's own CSS pseudo-elements, so the
+    dialog keeps its markup and the strips stay out of the accessibility
+    tree; script.js only sets `data-scroll` from the measured scroll
+    position. These tests pin what the server renders and the stylesheet
+    those states depend on. Which edge is faded at the start, middle and end
+    of a real scroll is browser layout, checked in a browser rather than here.
+    """
+
+    def test_the_server_rendered_region_starts_with_no_fade_state(
+        self, auth_client, web_app_factory, settings
+    ):
+        settings.updateCheck.enabled = True
+        notes = "\n".join(f"note line {number}" for number in range(40))
+        web_app_factory.set_monitor_update(notice(notes=parse_release_notes(notes)))
+
+        html = auth_client.get("/").get_data(as_text=True)
+        dialog = dialog_region(html)
+
+        # The region itself is unchanged: keyboard-scrollable, labelled, and no
+        # fade markup of its own. With no state attribute the stylesheet shows
+        # no fade, and script.js measures the region when the dialog opens.
+        assert (
+            'class="release-notes-scroll" tabindex="0" role="region" '
+            'aria-label="Release notes"' in dialog
+        )
+        assert "data-scroll" not in dialog
+        assert "release-fade" not in dialog
+        assert "note line 39" in dialog
+
+    def test_the_stylesheet_fades_only_the_edge_that_hides_notes(self, auth_client):
+        css = auth_client.get("/static/styles.css").get_data(as_text=True)
+
+        # A 14px strip of the dialog's own surface pinned to each edge.
+        assert "--release-fade-size: 14px" in css
+        assert "position: sticky" in css
+        assert "linear-gradient(var(--surface), transparent)" in css
+        assert "linear-gradient(transparent, var(--surface))" in css
+        # Generated content cannot take a pointer or reach the accessibility tree.
+        assert "pointer-events: none" in css
+
+        # No top fade at the start, no bottom fade at the end, both in between.
+        assert '.release-notes-scroll[data-scroll="middle"]::before' in css
+        assert '.release-notes-scroll[data-scroll="end"]::before' in css
+        assert '.release-notes-scroll[data-scroll="start"]::after' in css
+        assert '.release-notes-scroll[data-scroll="middle"]::after' in css
+        assert '.release-notes-scroll[data-scroll="start"]::before' not in css
+        assert '.release-notes-scroll[data-scroll="end"]::after' not in css

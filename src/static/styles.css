@@ -343,6 +343,31 @@ button, input { font: inherit; }
     max-height: 50vh; overflow-y: auto; overscroll-behavior: contain;
     padding-right: 4px; font-size: 13px; color: var(--muted);
     overflow-wrap: anywhere;
+    --release-fade-size: 14px;
+}
+/* A clipped line at either edge fades under a strip of the dialog's own
+   surface, so the notes read as something that scrolls instead of broken
+   text. The strip is sticky: it stays pinned to the scrollport while the
+   content moves beneath it. script.js sets data-scroll to start, middle, end
+   or none, so there is no top fade at the start, no bottom fade at the end,
+   and neither when the notes fit without scrolling. */
+.release-notes-scroll::before,
+.release-notes-scroll::after {
+    content: ""; position: sticky; left: 0; z-index: 1; display: block;
+    height: var(--release-fade-size); pointer-events: none;
+    opacity: 0; transition: opacity .12s ease;
+}
+.release-notes-scroll[data-scroll="middle"]::before,
+.release-notes-scroll[data-scroll="end"]::before { opacity: 1; }
+.release-notes-scroll[data-scroll="start"]::after,
+.release-notes-scroll[data-scroll="middle"]::after { opacity: 1; }
+.release-notes-scroll::before {
+    top: 0; margin-bottom: calc(-1 * var(--release-fade-size));
+    background: linear-gradient(var(--surface), transparent);
+}
+.release-notes-scroll::after {
+    bottom: 0; margin-top: calc(-1 * var(--release-fade-size));
+    background: linear-gradient(transparent, var(--surface));
 }
 .release-notes-scroll > :first-child { margin-top: 0; }
 .release-notes-scroll p { margin: 6px 0 0; }
