@@ -236,6 +236,10 @@ class LifecycleRuntime:
             self._aux_wake.set()
             threads = list(self._threads.items())
 
+        # Wake the detection selector immediately so close() never stalls for
+        # `pollingRate` (which can be minutes or exceed worker_join_timeout).
+        self._wake_detection()
+
         # A download still in flight is ended, not waited out: the process is
         # registered before the worker reads any output, and the registration
         # itself ends a process that was spawned after this point, so killing
@@ -419,9 +423,15 @@ class LifecycleRuntime:
 
     @staticmethod
     def _sync_auto_start(selector, auto, registered_sock):
-        """Register the armed game-port socket, or retry a failed bind."""
+        """Bind the game port when due, then sync selector registration."""
         if auto is None:
             return registered_sock
+        if (
+            auto.sock is None
+            and auto.bind_due(time.monotonic())
+            and not auto.open_palworld_port_socket()
+        ):
+            auto.note_bind_failure(time.monotonic())
         sock = auto.sock
         if registered_sock is not None and registered_sock is not sock:
             with contextlib.suppress(KeyError, ValueError, OSError):
@@ -433,12 +443,6 @@ class LifecycleRuntime:
                 registered_sock = sock
             except (KeyError, ValueError, OSError):
                 registered_sock = None
-        if (
-            sock is None
-            and auto.bind_due(time.monotonic())
-            and not auto.open_palworld_port_socket()
-        ):
-            auto.note_bind_failure(time.monotonic())
         return registered_sock
 
     def _detection_observation(self, next_observe_at):
@@ -678,6 +682,9 @@ class LifecycleRuntime:
             next_housekeeping_at = time.monotonic() + self._housekeeping_interval
 
         while not self._closing.is_set():
+            # Clear before checking work so a wake arriving while work runs
+            # stays set and prevents a lost wakeup on the wait below.
+            self._aux_wake.clear()
             if self._startup_update_check is not None and not self._startup_check_done:
                 self._startup_check_done = True
                 try:
@@ -725,6 +732,9 @@ class LifecycleRuntime:
                     return
                 self._run_telemetry(request)
 
+            if self._closing.is_set():
+                break
+
             deadlines = [
                 deadline
                 for deadline in (next_update_at, next_housekeeping_at)
@@ -732,7 +742,6 @@ class LifecycleRuntime:
             ]
             timeout = max(0.0, min(deadlines) - time.monotonic()) if deadlines else None
             self._aux_wake.wait(timeout=timeout)
-            self._aux_wake.clear()
 
     def _run_telemetry(self, request):
         if request.generation != self.supervisor.generation:

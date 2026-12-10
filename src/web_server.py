@@ -342,8 +342,9 @@ class WebServer:
                 self._sse_clients.remove(q)
 
     def _wake_sse_clients(self):
-        """Send every stream the shutdown sentinel, making room in a full queue."""
+        """Mark closing and send every stream the shutdown sentinel."""
         with self._sse_lock:
+            self._closing.set()
             for q in self._sse_clients:
                 while True:
                     try:
@@ -365,6 +366,8 @@ class WebServer:
             # all under the same lock as refresh/broadcast.
             snapshot = self._refresh_snapshot()
             with self._sse_lock:
+                if self._closing.is_set():
+                    return Response(mimetype="text/event-stream")
                 self._sse_clients.append(q)
             initial_payload = self._payload(snapshot)
 

@@ -92,6 +92,10 @@ class PalWorldController:
         """Fold the auto-start listener into the detection worker."""
         self._runtime.set_auto_start_manager(manager)
 
+    def set_housekeeping(self, callback, interval_seconds):
+        """Run periodic housekeeping on the lifecycle aux worker."""
+        self._runtime.set_housekeeping(callback, interval_seconds)
+
     def close(self):
         """Stop the workers and release process resources. Idempotent."""
         if self._update_monitor is not None:

@@ -2,6 +2,7 @@
 # Copyright (c) 2024 Kevin Perez - Modified work
 
 import contextlib
+import inspect
 import logging
 import os
 import sys
@@ -24,9 +25,11 @@ from src.setup_wizard import (
 # `_absolute` is the logging module's, because the log folder is the path a user
 # supplies for logging; the app folder resolves a user-supplied path the same way.
 from src.logging_setup import (
+    BACKUP_SWEEP_INTERVAL_SECONDS,
     _absolute,
     _log_config,
     configure_logging,
+    sweep_log_backups,
 )
 from src.web_server import WebServer
 from src.shutdown import install_signal_handlers
@@ -243,6 +246,11 @@ def main():
         )
         palworld_controller.set_server_update_monitor(update_monitor)
 
+    # Keep log backups aging out on a quiet server without a dedicated sweep thread.
+    palworld_controller.set_housekeeping(
+        sweep_log_backups, BACKUP_SWEEP_INTERVAL_SECONDS
+    )
+
     # The lifecycle loop runs on this thread for the app's lifetime; the
     # workers (detection, roster polling, process I/O, aux) stay on theirs.
     palworld_controller.start(inline_lifecycle=True)
@@ -306,23 +314,44 @@ def run_app(
     try:
         if settings.web.enabled:
             print_web_link(settings.web.port)
+            dashboard_stopped = threading.Event()
+
+            def on_dashboard_exit():
+                if not stop_requested.is_set():
+                    dashboard_stopped.set()
+                    stop_requested.set()
 
             def dashboard_serving():
-                if web_server.is_serving():
+                if not dashboard_stopped.is_set() and web_server.is_serving():
                     return True
-                logging.error("The dashboard stopped serving; stopping the monitor.")
+                dashboard_stopped.set()
                 return False
 
             web_server = WebServer(palworld_controller, bus=bus, settings=settings)
-            web_server.start()
+            _start_web_server(web_server, on_dashboard_exit)
             if not drive_lifecycle(
                 palworld_controller, stop_requested, dashboard_serving
             ):
                 wait_until_closed(stop_requested, web_server)
-        elif not drive_lifecycle(palworld_controller, stop_requested):
-            wait_for_shutdown(stop_requested)
+            if dashboard_stopped.is_set():
+                logging.error("The dashboard stopped serving; stopping the monitor.")
+        else:
+            logging.info("Web server disabled; monitoring headless. Ctrl+C to stop.")
+            if not drive_lifecycle(palworld_controller, stop_requested):
+                wait_for_shutdown(stop_requested)
     finally:
         close_app_once()
+
+
+def _start_web_server(web_server, on_exit):
+    """Start *web_server*, passing *on_exit* when its ``start`` accepts it."""
+    accepts_on_exit = False
+    with contextlib.suppress(TypeError, ValueError):
+        accepts_on_exit = "on_exit" in inspect.signature(web_server.start).parameters
+    if accepts_on_exit:
+        web_server.start(on_exit=on_exit)
+    else:
+        web_server.start()
 
 
 def drive_lifecycle(palworld_controller, stop_requested, poll_callback=None):
@@ -352,7 +381,6 @@ def wait_for_shutdown(stop_requested: threading.Event):
     from `main()` would end the monitor and with it auto-start/auto-stop.
     Ctrl+C, and `systemctl stop`, end it through the app's close sequence.
     """
-    logging.info("Web server disabled; monitoring headless. Ctrl+C to stop.")
     while not stop_requested.wait(0.5):
         pass
 

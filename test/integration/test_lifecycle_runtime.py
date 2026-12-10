@@ -229,6 +229,62 @@ class TestLifecycleRuntime:
             manager.close()
             runtime.close()
 
+    def test_attached_auto_start_registers_socket_immediately_on_long_polling_rate(
+        self, runtime_env, settings
+    ):
+        """A newly bound UDP socket must be selected immediately, not after pollingRate."""
+        runtime, _supervisor, _client, _pm, bus = runtime_env
+        settings.palserver.pollingRate = 60
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind(("0.0.0.0", 0))
+            settings.palserver.port = probe.getsockname()[1]
+        starts = []
+
+        class Controller:
+            state = LifecycleState.STOPPED
+
+            def start_server(self):
+                starts.append(True)
+                return True
+
+        manager = AutoStartManager(Controller(), bus, settings)
+        runtime.set_auto_start_manager(manager)
+        runtime.start()
+        try:
+            manager.listen_palworld_access()
+            wait_until(lambda: manager.sock is not None, message="port never bound")
+
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+                client.sendto(
+                    b"\x09\x08\x00probe", ("127.0.0.1", settings.palserver.port)
+                )
+
+            wait_until(
+                lambda: bool(starts),
+                timeout=1.5,
+                message="the probe waited on pollingRate instead of immediate select",
+            )
+        finally:
+            manager.close()
+            runtime.close()
+
+    def test_close_wakes_detection_worker_immediately_on_long_polling_rate(
+        self, runtime_env, settings
+    ):
+        """Closing the runtime wakes the detection selector instead of waiting pollingRate."""
+        runtime, _supervisor, _client, _pm, _bus = runtime_env
+        settings.palserver.pollingRate = 60
+        runtime.start()
+        wait_until(lambda: runtime._detection_wake_send is not None)
+
+        started = time.perf_counter()
+        runtime.close()
+        elapsed = time.perf_counter() - started
+        assert elapsed < 1.5, f"close() stalled for {elapsed:.2f}s waiting on detection"
+        assert "palworld-detection" not in {
+            thread.name for thread in threading.enumerate()
+        }
+
     def test_blocked_rest_response_after_stop_is_discarded(self, runtime_env):
         runtime, supervisor, client, pm, _bus = runtime_env
         identity = ProcessIdentity(1001, 10.0)
