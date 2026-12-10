@@ -1,7 +1,25 @@
 # Copyright (c) 2024 Nomomo
 # Copyright (c) 2026 Kevin Perez - Modified work
 
+"""REST clients for communicating with PalServer.
+
+Logging rule for GET requests: the level says whether the server was expected
+to answer.
+
+* No answer at all (connection refused or reset, timeout) is a REST API that is
+  simply not there: it is logged once per outage at WARNING, then at DEBUG for
+  every further request in that outage, and one INFO line marks the return.
+  The runtime polls every few seconds, so a booting or stopping server must not
+  produce an ERROR per request.
+* A caller that knows the API cannot answer yet passes ``expect_unavailable``;
+  that outage stays at DEBUG and its return is not announced, because nothing
+  was warned about. The client never reads lifecycle state itself.
+* 4xx/5xx from a server that answered is the server rejecting the request, not
+  an absent API, so it stays an ERROR on every request.
+"""
+
 import logging
+import threading
 
 import requests
 from requests.auth import HTTPBasicAuth
@@ -29,21 +47,59 @@ class RestClient:
         )
         self.headers = {"Content-Type": "application/json"}
         self.auth = HTTPBasicAuth("admin", self._settings.palserver.adminPassword)
+        # REST reachability, not lifecycle: has any request answered yet, and
+        # did the current outage produce its one warning? Guarded by its own
+        # lock because the poll, telemetry and web threads share this client.
+        self._availability_lock = threading.Lock()
+        self._api_available: bool | None = None
+        self._outage_reported = False
 
-    def _make_get_request(self, endpoint, *, timeout=10):
+    def _make_get_request(self, endpoint, *, timeout=10, expect_unavailable=False):
         try:
             url = f"{self.base_url}/{endpoint}"
             response = requests.get(
                 url, headers=self.headers, auth=self.auth, timeout=timeout
             )
             response.raise_for_status()
+            self._note_api_reachable(endpoint)
             return response.json() if response.content else {}
-        except requests.exceptions.RequestException as e:
+        except requests.exceptions.HTTPError as e:
+            # The server answered and rejected the request: a real fault.
+            self._note_api_reachable(endpoint)
             logging.error(f"Error making GET request to {endpoint}: {e}")
+            return None
+        except requests.exceptions.RequestException as e:
+            # No answer. Expected while PalServer boots or shuts down, but an
+            # outage once the caller says it should be up.
+            self._note_api_unreachable(endpoint, e, expected=expect_unavailable)
             return None
         except Exception:
             logging.exception(f"Unexpected error in GET request to {endpoint}")
             return None
+
+    def _note_api_reachable(self, endpoint):
+        with self._availability_lock:
+            was_down = self._api_available is False
+            reported = self._outage_reported
+            self._api_available = True
+            self._outage_reported = False
+        if was_down and reported:
+            logging.info(f"Palworld REST API available again ({endpoint})")
+
+    def _note_api_unreachable(self, endpoint, error, *, expected):
+        with self._availability_lock:
+            if self._api_available is not False:
+                # A new outage: it has not been announced yet.
+                self._outage_reported = False
+            self._api_available = False
+            report = not expected and not self._outage_reported
+            if report:
+                self._outage_reported = True
+        message = f"Palworld REST API unavailable ({endpoint}): {error}"
+        if report:
+            logging.warning(message)
+        else:
+            logging.debug(message)
 
     def _make_post_request(self, endpoint, data=None):
         if data is None:
@@ -68,21 +124,29 @@ class RestClient:
         players = self.get_player_names()
         return len(players) if players is not None else None
 
-    def get_server_info(self) -> tuple[str | None, str | None]:
-        info = self._make_get_request("info", timeout=2)
+    def get_server_info(
+        self, *, expect_unavailable=False
+    ) -> tuple[str | None, str | None]:
+        info = self._make_get_request(
+            "info", timeout=2, expect_unavailable=expect_unavailable
+        )
         if not isinstance(info, dict):
             return None, None
 
         return _clean_str(info.get("version")), _clean_str(info.get("servername"))
 
-    def get_server_uptime(self) -> int | None:
-        metrics = self._make_get_request("metrics", timeout=2)
+    def get_server_uptime(self, *, expect_unavailable=False) -> int | None:
+        metrics = self._make_get_request(
+            "metrics", timeout=2, expect_unavailable=expect_unavailable
+        )
         uptime = metrics.get("uptime") if isinstance(metrics, dict) else None
         return uptime if type(uptime) is int and uptime >= 0 else None
 
-    def get_player_names(self):
+    def get_player_names(self, *, expect_unavailable=False):
         try:
-            players_data = self._make_get_request("players")
+            players_data = self._make_get_request(
+                "players", expect_unavailable=expect_unavailable
+            )
             if players_data is None:
                 return None
             if isinstance(players_data, dict):

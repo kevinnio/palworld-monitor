@@ -16,6 +16,7 @@ import threading
 from src.lifecycle.messages import (
     LaunchRequest,
     LaunchResult,
+    LifecycleState,
     PollRequest,
     ProcessObservation,
     ProcessScanRequest,
@@ -254,7 +255,9 @@ class LifecycleRuntime:
             if request is _SHUTDOWN:
                 break
             try:
-                players = self.client.get_player_names()
+                players = self.client.get_player_names(
+                    expect_unavailable=self.supervisor.state != LifecycleState.RUNNING
+                )
             except Exception:
                 logging.exception("REST poll failed")
                 players = None
@@ -342,9 +345,14 @@ class LifecycleRuntime:
     def _fetch_telemetry(self, request):
         version = None
         server_name = None
+        # A stop that committed while this request was in flight explains a
+        # failed call: the API is expected to be absent.
+        expected_absent = self.supervisor.state != LifecycleState.RUNNING
         if request.needs_version:
             try:
-                version, server_name = self.client.get_server_info()
+                version, server_name = self.client.get_server_info(
+                    expect_unavailable=expected_absent
+                )
             except Exception:
                 logging.exception("Server info request failed")
 
@@ -352,7 +360,7 @@ class LifecycleRuntime:
             return None
 
         try:
-            uptime = self.client.get_server_uptime()
+            uptime = self.client.get_server_uptime(expect_unavailable=expected_absent)
         except Exception:
             logging.exception("Server uptime request failed")
             uptime = None

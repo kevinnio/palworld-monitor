@@ -11,7 +11,9 @@ or a slow process scan never delays a snapshot read or a command.
 
 Every committed event leaves through ``_publish_outside_state_lock``, which
 builds the payload under the lock and publishes once the lock is released, so
-an event never goes out under it.
+an event never goes out under it. That helper also logs each committed lifecycle
+change once, at INFO: a snapshot or a poll carries the same state and generation
+and adds no line.
 """
 
 import logging
@@ -73,6 +75,10 @@ class Supervisor:
         self._identity: Optional[ProcessIdentity] = None
         self._generation = 0
         self._revision = 0
+        # The lifecycle a reader was last told about, so a commit logs exactly
+        # once and a snapshot or a poll cannot log at all.
+        self._logged_state = LifecycleState.STOPPED
+        self._logged_generation = 0
         self._state_lock = threading.RLock()
         self._player_data = "unknown"  # unknown | ok | unavailable
         self._stopped_reconciled = False
@@ -301,11 +307,16 @@ class Supervisor:
         self._telemetry_seq += 1  # invalidate any request interrupted by this stop
         return StopRequest(self._generation, identity)
 
-    def _begin_stop(self) -> list:
+    def _begin_stop(self, reason: Optional[str] = None) -> list:
         with self._state_lock:
             request = self._begin_stop_locked()
         if request is None:
             return []
+        if reason is not None:
+            # The manual path announces itself in PalWorldController; the
+            # auto-stop path has no caller there, so it says the same thing
+            # here, once, at the moment the stop is committed.
+            logging.info(f"Palworld server stop command received: {reason}")
         self._publish_lifecycle(LifecycleState.STOPPING, request.generation)
         return [request]
 
@@ -483,7 +494,7 @@ class Supervisor:
         self._publish_status(LifecycleState.RUNNING, generation)
         requests = [persist] if persist is not None else []
         if stop_now:
-            requests.extend(self._begin_stop())
+            requests.extend(self._begin_stop(self._auto_stop_reason()))
         return requests
 
     def _handle_telemetry_sample(self, sample: TelemetrySample) -> list:
@@ -548,9 +559,38 @@ class Supervisor:
         """
         with self._state_lock:
             payload = build_payload(self._bump_revision_locked())
+            transition = self._claim_transition_locked()
+        if transition is not None:
+            logging.info(transition)
         if after_unlock is not None:
             after_unlock()
         self.bus.publish(event, payload)
+
+    def _claim_transition_locked(self) -> Optional[str]:
+        """Describe this commit's state change, or ``None`` when nothing changed.
+
+        Called under the state lock from the one helper every committed event
+        leaves through, so every path that commits is logged and no path can
+        log twice. A snapshot or a poll carries the state and generation of the
+        last commit, so it is not a transition and gets no line. A generation
+        bump with the same state is recorded without a line, keeping the
+        generation the next real transition is measured against.
+        """
+        state = self._state
+        generation = self._generation
+        previous = self._logged_state
+        previous_generation = self._logged_generation
+        if state == previous and generation == previous_generation:
+            return None
+        self._logged_state = state
+        self._logged_generation = generation
+        if state == previous:
+            return None
+        if generation != previous_generation:
+            return (
+                f"Lifecycle transition: {previous} -> {state} (generation {generation})"
+            )
+        return f"Lifecycle transition: {previous} -> {state}"
 
     def _roster_persist_request_locked(self, players: dict) -> RosterPersistRequest:
         """Request a deferred write of the roster as just committed.
@@ -691,6 +731,10 @@ class Supervisor:
             delay=auto_stop_settings.stopDelay,
         )
 
+    def _auto_stop_reason(self) -> str:
+        delay = self._auto_stop_config().delay
+        return f"auto-stop after {delay:g}s with an empty roster"
+
     def _expire_auto_stop(self, generation: int) -> list:
         stop_now = False
         revalidate = False
@@ -715,8 +759,7 @@ class Supervisor:
             elif decision == auto_stop.AutoStopDecision.STOP:
                 stop_now = True
         if stop_now:
-            logging.info("Auto-stop delay elapsed with a fresh empty sample")
-            return self._begin_stop()
+            return self._begin_stop(self._auto_stop_reason())
         if revalidate:
             logging.info("Auto-stop revalidation requested")
         return []

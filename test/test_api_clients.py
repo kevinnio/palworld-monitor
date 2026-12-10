@@ -3,6 +3,7 @@ Tests for the API clients module (RestClient and RconClient).
 """
 
 import json
+import logging
 
 import pytest
 from unittest.mock import patch, MagicMock
@@ -39,7 +40,7 @@ class TestRestClient:
         )
         with patch.object(client, "_make_get_request", return_value=payload) as get:
             assert client.get_server_info() == expected
-        get.assert_called_once_with("info", timeout=2)
+        get.assert_called_once_with("info", timeout=2, expect_unavailable=False)
 
     @pytest.mark.parametrize(
         "value,expected",
@@ -53,7 +54,7 @@ class TestRestClient:
             client, "_make_get_request", return_value={"uptime": value}
         ) as get:
             assert client.get_server_uptime() == expected
-        get.assert_called_once_with("metrics", timeout=2)
+        get.assert_called_once_with("metrics", timeout=2, expect_unavailable=False)
 
     def test_make_request_success(self, settings, mock_http_response):
         """Test successful HTTP request returns expected data."""
@@ -313,3 +314,78 @@ class TestRestClient:
 
         mock_get.assert_not_called()
         mock_post.assert_not_called()
+
+
+class TestRestClientLogging:
+    """The GET log level says whether the server was expected to answer.
+
+    A server that is still booting (or already stopping) has no REST API yet,
+    and the runtime polls it every few seconds: that must not be an ERROR per
+    request. A server that answers with a 4xx/5xx is a real fault.
+    """
+
+    def test_a_boot_time_connection_failure_is_not_an_error(self, settings, caplog):
+        with patch(
+            "requests.get",
+            side_effect=requests.exceptions.ConnectionError("connect timeout"),
+        ):
+            with caplog.at_level(logging.DEBUG):
+                assert RestClient(settings)._make_get_request("players") is None
+
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert "REST API unavailable" in warnings[0].getMessage()
+
+    def test_one_warning_per_outage_and_one_line_when_it_returns(
+        self, settings, caplog, mock_http_response
+    ):
+        client = RestClient(settings)
+        with patch(
+            "requests.get",
+            side_effect=requests.exceptions.ConnectionError("connection refused"),
+        ):
+            with caplog.at_level(logging.INFO):
+                for endpoint in ("info", "metrics", "players"):
+                    assert client._make_get_request(endpoint) is None
+
+        assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+        caplog.clear()
+        with patch("requests.get", return_value=mock_http_response):
+            with caplog.at_level(logging.INFO):
+                assert client._make_get_request("players") == {"success": True}
+
+        assert caplog.text.count("REST API available again") == 1
+
+    def test_an_expected_absent_api_is_debug_only(self, settings, caplog):
+        with patch(
+            "requests.get",
+            side_effect=requests.exceptions.ConnectionError("connection refused"),
+        ):
+            with caplog.at_level(logging.DEBUG):
+                assert (
+                    RestClient(settings)._make_get_request(
+                        "players", expect_unavailable=True
+                    )
+                    is None
+                )
+
+        assert not [r for r in caplog.records if r.levelno >= logging.INFO]
+
+    def test_an_http_error_from_a_running_server_is_still_an_error(
+        self, settings, caplog, mock_http_response
+    ):
+        mock_http_response.status_code = 500
+        mock_http_response.raise_for_status.side_effect = requests.exceptions.HTTPError(
+            "500 Server Error"
+        )
+
+        with patch("requests.get", return_value=mock_http_response):
+            with caplog.at_level(logging.DEBUG):
+                assert RestClient(settings)._make_get_request("players") is None
+
+        errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert len(errors) == 1
+        assert "Error making GET request to players" in errors[0].getMessage()

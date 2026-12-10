@@ -71,12 +71,12 @@ class TestLifecycleRuntime:
         entered = threading.Event()
         release = threading.Event()
 
-        def get_server_uptime():
+        def get_server_uptime(**_kwargs):
             entered.set()
             release.wait(5)
             return 90
 
-        client.get_server_info = lambda: ("v1.0.4", "Palpagos")
+        client.get_server_info = lambda **_kwargs: ("v1.0.4", "Palpagos")
         client.get_server_uptime = get_server_uptime
         pm.found = ProcessIdentity(1001, 10.0)
         pm.alive.add(pm.found.pid)
