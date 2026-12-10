@@ -306,32 +306,27 @@ button, input { font: inherit; }
 .update-progress-text { font: 600 12px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
 .update-btn { width: 100%; }
 .update-card-version { color: var(--accent); }
-.monitor-update-link {
+.monitor-update-action {
     display: inline-flex; align-items: center; gap: 6px; justify-self: start;
+    min-height: 32px; padding: 0; border: 0; background: none; cursor: pointer;
     color: var(--accent); font-size: 13px; font-weight: 650;
     text-underline-offset: 3px;
 }
-.monitor-update-link .icon { width: 15px; height: 15px; }
-.monitor-update-notes { font-size: 13px; color: var(--muted); }
-.monitor-update-notes summary { cursor: pointer; font-weight: 650; }
-.monitor-update-notes-text {
-    margin-top: 8px; font-size: 13px; color: var(--muted);
-    overflow-wrap: anywhere;
-}
-.monitor-update-notes-text > :first-child { margin-top: 0; }
-.monitor-update-notes-text p { margin: 6px 0 0; }
+.monitor-update-action:hover { text-decoration: underline; }
+.monitor-update-action .icon { width: 15px; height: 15px; }
 .monitor-update-notes-heading { font-weight: 700; color: var(--text); }
 .monitor-update-notes-list { margin: 6px 0 0; padding-left: 18px; list-style: disc; }
 /* A fenced block keeps its own line breaks as text. */
 .monitor-update-notes-line { white-space: pre-wrap; }
 
-.confirm-dialog {
+.confirm-dialog, .release-dialog {
     padding: 0; border: 1px solid var(--line); border-radius: 16px;
     background: var(--surface); color: var(--text);
     width: min(420px, calc(100% - 32px));
     box-shadow: 0 20px 60px rgba(0, 0, 0, .55);
 }
-.confirm-dialog::backdrop {
+.release-dialog { width: min(560px, calc(100% - 32px)); }
+.confirm-dialog::backdrop, .release-dialog::backdrop {
     background: rgba(6, 14, 12, .65);
     backdrop-filter: blur(3px);
 }
@@ -339,6 +334,19 @@ button, input { font: inherit; }
 .confirm-title { font-size: 18px; letter-spacing: -.03em; margin-bottom: 8px; }
 .confirm-message { color: var(--muted); font-size: 14px; line-height: 1.5; white-space: pre-line; }
 .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+
+.release-card { display: grid; gap: 16px; padding: 22px; }
+.release-head { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
+.release-title { font-size: 18px; letter-spacing: -.03em; }
+.release-close { width: 34px; min-height: 34px; }
+.release-notes-scroll {
+    max-height: 50vh; overflow-y: auto; overscroll-behavior: contain;
+    padding-right: 4px; font-size: 13px; color: var(--muted);
+    overflow-wrap: anywhere;
+}
+.release-notes-scroll > :first-child { margin-top: 0; }
+.release-notes-scroll p { margin: 6px 0 0; }
+.release-download { justify-self: start; text-decoration: none; }
 
 .login-shell { max-width: 960px; padding-top: clamp(28px, 7vh, 70px); }
 .login-layout { display: grid; grid-template-columns: 1.1fr 1fr; border: 1px solid var(--line); border-radius: 20px; background: var(--surface); box-shadow: 0 14px 40px var(--shadow); overflow: hidden; }

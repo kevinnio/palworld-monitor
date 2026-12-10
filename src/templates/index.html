@@ -5,7 +5,7 @@
 {%- elif su.queued -%}Update queued — it runs when the server stops.
 {%- elif su.checkFailed -%}The build check failed.
 {%- elif su.verdict == 'up_to_date' -%}Up to date (build {{ su.installedBuild }}).
-{%- elif su.verdict == 'update_available' -%}Build {{ su.latestBuild }} is available (installed {{ su.installedBuild }}).
+{%- elif su.verdict == 'update_available' -%}Build {{ su.latestBuild }} is available.
 {%- elif su.verdict == 'installed_unknown' -%}Installed build unreadable — the newest build is {{ su.latestBuild }}.
 {%- else -%}Checking for updates…
 {%- endif -%}
@@ -33,6 +33,19 @@
 {%- elif progress and progress.elapsedSeconds -%}Downloading… {{ human_duration(progress.elapsedSeconds) }} elapsed
 {%- else -%}Downloading…
 {%- endif -%}
+{%- endmacro -%}
+{%- macro monitor_notes(notes) -%}
+{%- for block in notes -%}
+{%- if block.kind == 'heading' %}
+<p class="monitor-update-notes-heading">{{ block.text }}</p>
+{%- elif block.kind == 'item' %}
+{%- if loop.first or notes[loop.index0 - 1].kind != 'item' %}<ul class="monitor-update-notes-list">{% endif -%}
+<li>{{ block.text }}</li>
+{%- if loop.last or notes[loop.index0 + 1].kind != 'item' %}</ul>{% endif -%}
+{%- else %}
+<p class="monitor-update-notes-line">{{ block.text }}</p>
+{%- endif -%}
+{%- endfor -%}
 {%- endmacro -%}
 {% block head %}<meta name="csrf-token" content="{{ csrf_token() }}">{% endblock %}
 {% block header_actions %}
@@ -126,28 +139,8 @@
                 <div id="monitorUpdateSlot">{% if mu %}<div id="monitorUpdateCard" class="update-card">
                     <div class="update-card-heading">{{ icon('monitor') }} Monitor</div>
                     <p class="update-card-text">Version <strong class="update-card-version">{{ mu.latest }}</strong> is available.</p>
-                    {% set release_url = mu.url | github_release_url %}
-                    {% if release_url %}
-                    <a class="monitor-update-link" href="{{ release_url }}" target="_blank" rel="noopener">View release {{ icon('arrow') }}</a>
-                    {% endif %}
-                    {% if mu.notes %}
-                    <details class="monitor-update-notes">
-                        <summary>What's new</summary>
-                        <div class="monitor-update-notes-text">
-                            {%- for block in mu.notes %}
-                            {%- if block.kind == 'heading' %}
-                            <p class="monitor-update-notes-heading">{{ block.text }}</p>
-                            {%- elif block.kind == 'item' %}
-                            {%- if loop.first or mu.notes[loop.index0 - 1].kind != 'item' %}<ul class="monitor-update-notes-list">{% endif -%}
-                            <li>{{ block.text }}</li>
-                            {%- if loop.last or mu.notes[loop.index0 + 1].kind != 'item' %}</ul>{% endif -%}
-                            {%- else %}
-                            <p class="monitor-update-notes-line">{{ block.text }}</p>
-                            {%- endif %}
-                            {%- endfor %}
-                        </div>
-                    </details>
-                    {% endif %}
+                    <button type="button" id="monitorUpdateBtn" class="monitor-update-action"
+                        aria-haspopup="dialog" aria-controls="releaseNotesDialog" data-release-dialog="releaseNotesDialog">View release {{ icon('arrow') }}</button>
                 </div>{% endif %}</div>
                 {% endif %}
                 {% if serverUpdate.enabled %}
@@ -193,6 +186,31 @@
         </aside>
     </div>
 </main>
+
+{% if updateCheck.enabled %}
+{% set mu = data.monitorUpdate if data.monitorUpdate is defined else none %}
+{% if mu %}
+{% set download = mu.download if mu.download is defined else none %}
+{% set download_url = (download.url | github_release_url) if download else none %}
+{% set download_label = (download.label if download and download.label else '') %}
+<dialog id="releaseNotesDialog" class="release-dialog" aria-modal="true" aria-labelledby="releaseNotesTitle">
+    <div class="release-card">
+        <div class="release-head">
+            <h2 id="releaseNotesTitle" class="release-title">Monitor {{ mu.latest }}</h2>
+            <button type="button" class="icon-btn release-close" data-release-close aria-label="Close release notes">{{ icon('close') }}</button>
+        </div>
+        {% if mu.notes %}
+        <div class="release-notes-scroll" tabindex="0" role="region" aria-label="Release notes">
+            {{ monitor_notes(mu.notes) }}
+        </div>
+        {% endif %}
+        {% if download_url and download_label %}
+        <a class="btn btn-primary release-download" href="{{ download_url }}" target="_blank" rel="noopener">{{ icon('download') }} {{ download_label }}</a>
+        {% endif %}
+    </div>
+</dialog>
+{% endif %}
+{% endif %}
 
 <dialog id="confirmDialog" class="confirm-dialog" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
     <form method="dialog" class="confirm-card">

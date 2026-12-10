@@ -572,9 +572,70 @@ class TestDashboardSurface:
         )
 
         assert 'id="serverUpdateCard"' in html
-        assert "Build 12004871 is available (installed 11823001)" in html
+        assert "Build 12004871 is available." in html
+        assert "installed 11823001" not in html
         button_tag = html.split('id="updateServerBtn"', 1)[1].split(">", 1)[0]
         assert "display: none;" not in button_tag
+
+    def _render_update_card(self, settings, server_update):
+        settings.serverUpdate.enabled = True
+        settings.serverUpdate.steamcmdPath = "steamcmd"
+        update = {
+            "enabled": True,
+            "verdict": "update_available",
+            "installedBuild": 11823001,
+            "latestBuild": 12004871,
+            "checkFailed": False,
+            "offerUpdate": True,
+            "steamcmdConfigured": True,
+            "queued": False,
+            "running": False,
+            "progress": None,
+            "error": None,
+            **server_update,
+        }
+        snapshot = {
+            "revision": 1,
+            "state": "STOPPED",
+            "playerData": "unknown",
+            "playerCount": 0,
+            "players": [],
+            "banned_players": [],
+            "serverUpdate": update,
+        }
+        controller = type("C", (), {})()
+        controller.get_snapshot = lambda: snapshot
+        controller.can_sync_bans = False
+        return (
+            self._login(self._server(controller, settings), settings)
+            .get("/")
+            .get_data(as_text=True)
+        )
+
+    @pytest.mark.parametrize(
+        ("server_update", "expected"),
+        [
+            (
+                {"verdict": "up_to_date", "latestBuild": 11823001},
+                "Up to date (build 11823001).",
+            ),
+            (
+                {"verdict": "installed_unknown", "installedBuild": None},
+                "Installed build unreadable — the newest build is 12004871.",
+            ),
+            (
+                {"verdict": "update_available"},
+                "Build 12004871 is available.",
+            ),
+        ],
+    )
+    def test_the_build_card_copy_per_verdict(self, settings, server_update, expected):
+        html = self._render_update_card(settings, server_update)
+        paragraph = html.split('id="serverUpdateText"', 1)[1].split("</p>", 1)[0]
+
+        assert expected in paragraph
+        if server_update["verdict"] == "update_available":
+            assert "installed" not in paragraph.lower()
 
     def test_a_snapshot_without_update_data_renders_checking_and_no_button(
         self, web_app_factory, settings

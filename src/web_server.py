@@ -212,6 +212,15 @@ class WebServer:
         """
         payload = None
         if notice is not None:
+            download_url = github_release_url(getattr(notice, "download_url", None))
+            download_label = getattr(notice, "download_label", None)
+            download = None
+            if (
+                download_url
+                and isinstance(download_label, str)
+                and download_label.strip()
+            ):
+                download = {"url": download_url, "label": download_label.strip()}
             payload = {
                 "current": notice.current,
                 "latest": notice.latest,
@@ -219,6 +228,7 @@ class WebServer:
                 "notes": [
                     {"kind": block.kind, "text": block.text} for block in notice.notes
                 ],
+                "download": download,
             }
         with self._lock:
             self._monitor_update = payload

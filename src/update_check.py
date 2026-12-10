@@ -9,12 +9,15 @@ telemetry.
 
 A notice carries the release notes as a light list of blocks — headings, list
 items and text lines — parsed once here, so the dashboard can show what changed
-without fetching anything itself and without a markdown renderer. Publishing is
-silent unless the notice appears or points at a different release tag.
+without fetching anything itself and without a markdown renderer. It also
+carries the download the dashboard offers: the release asset matching this host,
+chosen here once, with the release page as the fallback. Publishing is silent
+unless the notice appears or points at a different release tag.
 """
 
 import logging
 import re
+import sys
 import threading
 from dataclasses import dataclass
 from urllib.parse import quote
@@ -71,12 +74,21 @@ class NoteBlock:
 
 
 @dataclass(frozen=True)
+class ReleaseAsset:
+    """One file attached to a release, kept only when its URL is a GitHub page."""
+
+    name: str
+    url: str
+
+
+@dataclass(frozen=True)
 class LatestRelease:
-    """The newest release the API reports: its tag, page, and notes."""
+    """The newest release the API reports: its tag, page, notes, and files."""
 
     tag: str
     url: str
     notes: str = ""
+    assets: tuple[ReleaseAsset, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -85,12 +97,17 @@ class UpdateNotice:
 
     ``notes`` are parsed blocks, not the release body: the raw text is bounded
     and reduced in `parse_release_notes()` and never travels further.
+    ``download_url``/``download_label`` are the asset chosen for this host, or
+    the release page when no asset matches; both are None when the page is not
+    a GitHub URL, since nothing else is offered as a link.
     """
 
     current: str
     latest: str
     url: str
     notes: tuple[NoteBlock, ...] = ()
+    download_url: str | None = None
+    download_label: str | None = None
 
 
 def releases_url(repo: str) -> str:
@@ -203,6 +220,64 @@ def github_release_url(url):
     return text
 
 
+def release_assets(value) -> tuple[ReleaseAsset, ...]:
+    """The release's downloadable files, keeping only GitHub-hosted ones.
+
+    The API's ``assets`` array is untrusted: an entry without a usable name or
+    whose ``browser_download_url`` is not an https://github.com/ page is
+    dropped, so no other host can ever reach the dashboard as a link.
+    """
+    if not isinstance(value, list):
+        return ()
+    assets = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        url = github_release_url(item.get("browser_download_url"))
+        if not isinstance(name, str) or not name.strip() or url is None:
+            continue
+        assets.append(ReleaseAsset(name=name.strip(), url=url))
+    return tuple(assets)
+
+
+def choose_release_asset(
+    assets: tuple[ReleaseAsset, ...], platform=None
+) -> ReleaseAsset | None:
+    """The asset that matches *platform*: the .exe on Windows, Linux elsewhere."""
+    platform = sys.platform if platform is None else platform
+    if platform.startswith("win"):
+        for asset in assets:
+            if asset.name.lower().endswith(".exe"):
+                return asset
+        return None
+    for asset in assets:
+        name = asset.name.lower()
+        if "linux" in name and not name.endswith(".exe"):
+            return asset
+    for asset in assets:
+        if not asset.name.lower().endswith((".exe", ".msi")):
+            return asset
+    return None
+
+
+def select_download(tag, release_url, assets=(), platform=None):
+    """The download URL and label the dashboard offers for *tag*.
+
+    The host's asset wins — the release's .exe on Windows, its Linux binary
+    elsewhere — and is labelled with its file name. With no matching asset the
+    release page is the download, labelled with the release tag. A page that is
+    not an https://github.com/ URL yields no link at all.
+    """
+    asset = choose_release_asset(assets, platform)
+    if asset is not None:
+        return asset.url, f"Download {asset.name}"
+    page = github_release_url(release_url)
+    if page is None:
+        return None, None
+    return page, f"Download {tag}"
+
+
 def _is_release_tag(text: str) -> bool:
     """A release-tag shape a hexadecimal commit hash cannot satisfy.
 
@@ -260,7 +335,12 @@ def fetch_latest_release(repo, get=requests.get, timeout=RELEASES_API_TIMEOUT_SE
         return None
     if not isinstance(url, str) or not url.strip():
         return None
-    return LatestRelease(tag=tag, url=url, notes=release_notes(data.get("body")))
+    return LatestRelease(
+        tag=tag,
+        url=url,
+        notes=release_notes(data.get("body")),
+        assets=release_assets(data.get("assets")),
+    )
 
 
 def check_for_update(
@@ -268,11 +348,13 @@ def check_for_update(
     repo=None,
     get=requests.get,
     timeout=RELEASES_API_TIMEOUT_SECONDS,
+    platform=None,
 ):
     """Return an `UpdateNotice` when a newer release exists, else None.
 
     Never raises: a missing version, an unparseable tag, or a failed request
-    all mean no notice.
+    all mean no notice. The download is chosen for *platform* (this host by
+    default).
     """
     if not repo:
         return None
@@ -284,11 +366,16 @@ def check_for_update(
         return None
     if not newer_release(current, release.tag):
         return None
+    download_url, download_label = select_download(
+        release.tag, release.url, release.assets, platform=platform
+    )
     return UpdateNotice(
         current=current,
         latest=release.tag,
         url=release.url,
         notes=parse_release_notes(release.notes),
+        download_url=download_url,
+        download_label=download_label,
     )
 
 

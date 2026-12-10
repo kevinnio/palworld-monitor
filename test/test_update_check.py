@@ -17,15 +17,18 @@ from src.update_check import (
     NOTE_ITEM,
     NOTE_TEXT,
     NoteBlock,
+    ReleaseAsset,
     UpdateCheckWorker,
     UpdateNotice,
     parse_release_notes,
+    release_assets,
     release_notes,
     check_for_update,
     fetch_latest_release,
     github_release_url,
     newer_release,
     releases_url,
+    select_download,
 )
 
 
@@ -45,11 +48,16 @@ class FakeResponse:
 
 
 def release_json(
-    tag, url="https://github.com/kevinnio/palworld-monitor/releases/tag/xyz", body=None
+    tag,
+    url="https://github.com/kevinnio/palworld-monitor/releases/tag/xyz",
+    body=None,
+    assets=None,
 ):
     data = {"tag_name": tag, "html_url": url}
     if body is not None:
         data["body"] = body
+    if assets is not None:
+        data["assets"] = assets
     return data
 
 
@@ -71,6 +79,17 @@ def notice(latest="v0.6.0", notes=""):
         url=f"https://github.com/kevinnio/palworld-monitor/releases/tag/{latest}",
         notes=parse_release_notes(notes),
     )
+
+
+RELEASE_PAGE = "https://github.com/kevinnio/palworld-monitor/releases/tag/v0.7.0"
+WINDOWS_EXE = ReleaseAsset(
+    "palworld-monitor-windows.exe",
+    "https://github.com/kevinnio/palworld-monitor/releases/download/v0.7.0/palworld-monitor-windows.exe",
+)
+LINUX_BIN = ReleaseAsset(
+    "palworld-monitor-linux",
+    "https://github.com/kevinnio/palworld-monitor/releases/download/v0.7.0/palworld-monitor-linux",
+)
 
 
 class TestNewerRelease:
@@ -296,6 +315,76 @@ class TestGithubReleaseUrl:
         assert github_release_url(url) is None
 
 
+class TestReleaseAssets:
+    def test_github_hosted_assets_are_kept_in_order(self):
+        assets = release_assets(
+            [
+                {"name": WINDOWS_EXE.name, "browser_download_url": WINDOWS_EXE.url},
+                {"name": LINUX_BIN.name, "browser_download_url": LINUX_BIN.url},
+            ]
+        )
+        assert assets == (WINDOWS_EXE, LINUX_BIN)
+
+    def test_a_non_github_download_url_is_dropped(self):
+        assert (
+            release_assets(
+                [
+                    {
+                        "name": "palworld-monitor-windows.exe",
+                        "browser_download_url": "https://example.com/palworld-monitor.exe",
+                    }
+                ]
+            )
+            == ()
+        )
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"name": "", "browser_download_url": WINDOWS_EXE.url},
+            {"name": 123, "browser_download_url": WINDOWS_EXE.url},
+            {"name": "missing-url"},
+            "not-an-asset",
+            None,
+        ],
+    )
+    def test_malformed_entries_are_dropped(self, entry):
+        assert release_assets([entry]) == ()
+
+    @pytest.mark.parametrize("value", [None, {}, "assets", 3])
+    def test_a_non_list_is_no_assets(self, value):
+        assert release_assets(value) == ()
+
+
+class TestSelectDownload:
+    def test_windows_takes_the_exe(self):
+        assert select_download(
+            "v0.7.0", RELEASE_PAGE, (WINDOWS_EXE, LINUX_BIN), platform="win32"
+        ) == (WINDOWS_EXE.url, "Download palworld-monitor-windows.exe")
+
+    @pytest.mark.parametrize("platform", ["linux", "darwin", "freebsd"])
+    def test_other_hosts_take_the_linux_binary(self, platform):
+        assert select_download(
+            "v0.7.0", RELEASE_PAGE, (WINDOWS_EXE, LINUX_BIN), platform=platform
+        ) == (LINUX_BIN.url, "Download palworld-monitor-linux")
+
+    def test_no_asset_falls_back_to_the_release_page(self):
+        assert select_download("v0.7.0", RELEASE_PAGE, (), platform="linux") == (
+            RELEASE_PAGE,
+            "Download v0.7.0",
+        )
+
+    def test_windows_without_an_exe_falls_back_to_the_release_page(self):
+        assert select_download(
+            "v0.7.0", RELEASE_PAGE, (LINUX_BIN,), platform="win32"
+        ) == (RELEASE_PAGE, "Download v0.7.0")
+
+    def test_a_non_github_page_without_an_asset_is_no_download(self):
+        assert select_download(
+            "v0.7.0", "https://example.com/release", (), platform="linux"
+        ) == (None, None)
+
+
 class TestFetchLatestRelease:
     def test_returns_tag_url_and_notes(self):
         get = fake_get(data=release_json("v0.6.0", body="What changed"))
@@ -313,6 +402,27 @@ class TestFetchLatestRelease:
         get = fake_get(data=release_json("v0.6.0", body={"nested": 1}))
         release = fetch_latest_release("kevinnio/palworld-monitor", get=get)
         assert release.notes == ""
+
+    def test_assets_are_read_but_only_from_github(self):
+        get = fake_get(
+            data=release_json(
+                "v0.6.0",
+                assets=[
+                    {"name": WINDOWS_EXE.name, "browser_download_url": WINDOWS_EXE.url},
+                    {
+                        "name": "elsewhere.exe",
+                        "browser_download_url": "https://example.com/elsewhere.exe",
+                    },
+                ],
+            )
+        )
+        release = fetch_latest_release("kevinnio/palworld-monitor", get=get)
+        assert release.assets == (WINDOWS_EXE,)
+
+    def test_a_release_without_assets_has_none(self):
+        get = fake_get(data=release_json("v0.6.0"))
+        release = fetch_latest_release("kevinnio/palworld-monitor", get=get)
+        assert release.assets == ()
 
     def test_uses_a_short_timeout(self):
         get = fake_get(data=release_json("v0.6.0"))
@@ -387,7 +497,28 @@ class TestCheckForUpdate:
             latest="v0.6.0",
             url=release_json("v0.6.0")["html_url"],
             notes=(NoteBlock(NOTE_TEXT, "Fixes and polish"),),
+            download_url=release_json("v0.6.0")["html_url"],
+            download_label="Download v0.6.0",
         )
+
+    def test_the_notice_carries_the_download_for_the_host(self):
+        get = fake_get(
+            data=release_json(
+                "v0.6.0",
+                assets=[
+                    {"name": WINDOWS_EXE.name, "browser_download_url": WINDOWS_EXE.url},
+                    {"name": LINUX_BIN.name, "browser_download_url": LINUX_BIN.url},
+                ],
+            )
+        )
+        result = check_for_update(
+            current_version="v0.5.0",
+            repo="kevinnio/palworld-monitor",
+            get=get,
+            platform="win32",
+        )
+        assert result.download_url == WINDOWS_EXE.url
+        assert result.download_label == "Download palworld-monitor-windows.exe"
 
     @pytest.mark.parametrize("latest", ["v0.5.0", "v0.4.0"])
     def test_same_or_older_release_is_silent(self, latest):

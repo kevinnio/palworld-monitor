@@ -31,6 +31,8 @@ const COPY_ICON_SVG = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke=
 const CHECK_ICON_SVG = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>';
 const MONITOR_ICON_SVG = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8m-4-4v4"/></svg>';
 const ARROW_ICON_SVG = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h15m-6-6 6 6-6 6"/></svg>';
+const CLOSE_ICON_SVG = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+const DOWNLOAD_ICON_SVG = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 21h16"/></svg>';
 const SERVER_BUSY_LABELS = { startServer: 'Starting…', stopServer: 'Stopping…', getStatus: 'Refreshing…', syncBans: 'Syncing…', updateServer: 'Updating…' };
 const PLAYER_BUSY_LABELS = { Kick: 'Kicking…', Ban: 'Banning…', Unban: 'Unbanning…' };
 const COMPLETED_VERBS = { Kick: 'kicked', Ban: 'banned', Unban: 'unbanned' };
@@ -76,7 +78,7 @@ function serverUpdateText(info) {
     if (info.queued) return 'Update queued — it runs when the server stops.';
     if (info.checkFailed) return 'The build check failed.';
     if (info.verdict === 'up_to_date') return `Up to date (build ${info.installedBuild}).`;
-    if (info.verdict === 'update_available') return `Build ${info.latestBuild} is available (installed ${info.installedBuild}).`;
+    if (info.verdict === 'update_available') return `Build ${info.latestBuild} is available.`;
     if (info.verdict === 'installed_unknown') return `Installed build unreadable — the newest build is ${info.latestBuild}.`;
     return 'Checking for updates…';
 }
@@ -146,14 +148,29 @@ function monitorReleaseUrl(url) {
     return /^https:\/\/github\.com\/[^\s"'<>]+$/i.test(text) ? text : null;
 }
 
-function buildMonitorReleaseLink(href) {
-    const link = document.createElement('a');
-    link.className = 'monitor-update-link';
-    link.href = href;
-    link.target = '_blank';
-    link.rel = 'noopener';
-    link.innerHTML = `View release ${ARROW_ICON_SVG}`;
-    return link;
+function monitorDownload(info) {
+    const download = info && info.download;
+    if (!download || typeof download !== 'object') return null;
+    const href = monitorReleaseUrl(download.url);
+    const label = typeof download.label === 'string' ? download.label.trim() : '';
+    return href && label ? { href, label } : null;
+}
+
+function releaseTitle(info) {
+    const latest = info && typeof info.latest === 'string' ? info.latest : '';
+    return `Monitor ${latest}`.trim();
+}
+
+function buildMonitorReleaseButton() {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.id = 'monitorUpdateBtn';
+    button.className = 'monitor-update-action';
+    button.dataset.releaseDialog = 'releaseNotesDialog';
+    button.setAttribute('aria-haspopup', 'dialog');
+    button.setAttribute('aria-controls', 'releaseNotesDialog');
+    button.innerHTML = `View release ${ARROW_ICON_SVG}`;
+    return button;
 }
 
 function noteBlocks(notes) {
@@ -188,17 +205,147 @@ function appendNoteBlocks(container, notes) {
     }
 }
 
-function buildMonitorNotes(notes) {
-    const details = document.createElement('details');
-    details.className = 'monitor-update-notes';
-    details.dataset.notes = JSON.stringify(notes);
-    const summary = document.createElement('summary');
-    summary.textContent = "What's new";
-    const body = document.createElement('div');
-    body.className = 'monitor-update-notes-text';
-    appendNoteBlocks(body, notes);
-    details.append(summary, body);
-    return details;
+function buildMonitorNotesRegion(notes) {
+    const region = document.createElement('div');
+    region.className = 'release-notes-scroll';
+    region.tabIndex = 0;
+    region.setAttribute('role', 'region');
+    region.setAttribute('aria-label', 'Release notes');
+    region.dataset.notes = JSON.stringify(notes);
+    appendNoteBlocks(region, notes);
+    return region;
+}
+
+function buildMonitorDownloadLink(download) {
+    const link = document.createElement('a');
+    link.className = 'btn btn-primary release-download';
+    link.href = download.href;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.dataset.label = download.label;
+    link.innerHTML = DOWNLOAD_ICON_SVG;
+    link.append(document.createTextNode(` ${download.label}`));
+    return link;
+}
+
+function buildMonitorReleaseCard(info) {
+    const card = document.createElement('div');
+    card.className = 'release-card';
+
+    const head = document.createElement('div');
+    head.className = 'release-head';
+    const title = document.createElement('h2');
+    title.id = 'releaseNotesTitle';
+    title.className = 'release-title';
+    title.textContent = releaseTitle(info);
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'icon-btn release-close';
+    close.dataset.releaseClose = '';
+    close.setAttribute('aria-label', 'Close release notes');
+    close.innerHTML = CLOSE_ICON_SVG;
+    head.append(title, close);
+    card.appendChild(head);
+
+    const notes = noteBlocks(info.notes);
+    if (notes.length) card.appendChild(buildMonitorNotesRegion(notes));
+
+    const download = monitorDownload(info);
+    if (download) card.appendChild(buildMonitorDownloadLink(download));
+    return card;
+}
+
+function buildMonitorReleaseDialog(info) {
+    const dialog = document.createElement('dialog');
+    dialog.id = 'releaseNotesDialog';
+    dialog.className = 'release-dialog';
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-labelledby', 'releaseNotesTitle');
+    dialog.appendChild(buildMonitorReleaseCard(info));
+    return dialog;
+}
+
+// A dialog that is already open stays open while its contents follow the
+// notice, so an SSE arrival updates this release instead of stacking another.
+function updateMonitorReleaseDialog(dialog, info) {
+    const title = dialog.querySelector('#releaseNotesTitle');
+    if (title) title.textContent = releaseTitle(info);
+
+    const notes = noteBlocks(info.notes);
+    let region = dialog.querySelector('.release-notes-scroll');
+    if (!notes.length) {
+        if (region) region.remove();
+    } else if (!region) {
+        const card = dialog.querySelector('.release-card');
+        if (card) card.insertBefore(buildMonitorNotesRegion(notes), card.querySelector('.release-download'));
+    } else {
+        const key = JSON.stringify(notes);
+        if (region.dataset.notes !== key) {
+            region.dataset.notes = key;
+            region.replaceChildren();
+            appendNoteBlocks(region, notes);
+        }
+    }
+
+    const download = monitorDownload(info);
+    const link = dialog.querySelector('.release-download');
+    if (!download) {
+        if (link) link.remove();
+    } else if (!link) {
+        const card = dialog.querySelector('.release-card');
+        if (card) card.appendChild(buildMonitorDownloadLink(download));
+    } else {
+        if (link.getAttribute('href') !== download.href) link.href = download.href;
+        if (link.dataset.label !== download.label) {
+            link.dataset.label = download.label;
+            link.innerHTML = DOWNLOAD_ICON_SVG;
+            link.append(document.createTextNode(` ${download.label}`));
+        }
+    }
+
+    if (dialog.open && !dialog.contains(document.activeElement)) {
+        const close = dialog.querySelector('[data-release-close]');
+        if (close) close.focus();
+    }
+}
+
+// The native dialog owns Escape and the focus trap; the backdrop click and the
+// close button share one close call, and focus returns to what opened it.
+function bindReleaseDialog(dialog) {
+    if (!dialog || dialog.dataset.bound === 'true') return;
+    dialog.dataset.bound = 'true';
+    const close = () => {
+        if (dialog.open) dialog.close();
+    };
+    dialog.addEventListener('click', event => {
+        if (event.target === dialog) close();
+    });
+    for (const button of dialog.querySelectorAll('[data-release-close]')) {
+        button.addEventListener('click', close);
+    }
+    dialog.addEventListener('close', () => {
+        const opener = dialog._opener;
+        dialog._opener = null;
+        if (opener && document.contains(opener)) opener.focus();
+    });
+}
+
+function openReleaseDialog(trigger) {
+    const dialog = byId('releaseNotesDialog');
+    if (!dialog) return;
+    dialog._opener = trigger;
+    if (!dialog.open && typeof dialog.showModal === 'function') dialog.showModal();
+}
+
+function initReleaseDialogs() {
+    const dialog = byId('releaseNotesDialog');
+    if (dialog) bindReleaseDialog(dialog);
+    document.addEventListener('click', event => {
+        const trigger = event.target.closest('[data-release-dialog]');
+        if (!trigger) return;
+        event.preventDefault();
+        openReleaseDialog(trigger);
+    });
 }
 
 function buildMonitorUpdateCard(info) {
@@ -219,64 +366,45 @@ function buildMonitorUpdateCard(info) {
     version.textContent = typeof info.latest === 'string' ? info.latest : '';
     text.append(version, ' is available.');
     card.appendChild(text);
-
-    const href = monitorReleaseUrl(info.url);
-    if (href) card.appendChild(buildMonitorReleaseLink(href));
-
-    const notes = noteBlocks(info.notes);
-    if (notes.length) card.appendChild(buildMonitorNotes(notes));
+    card.appendChild(buildMonitorReleaseButton());
     return card;
 }
 
 // The release card is web state, so a page that is open when the check worker
 // finds a release re-renders it from the snapshot; there is no "up to date"
-// state, and no card at all without a notice.
+// state, and no card or dialog at all without a notice.
 function renderMonitorUpdate(info) {
     const slot = byId('monitorUpdateSlot');
     if (!slot) return;
     const card = byId('monitorUpdateCard');
     if (!info) {
         if (card) card.remove();
+        const dialog = byId('releaseNotesDialog');
+        if (dialog) {
+            if (dialog.open) dialog.close();
+            dialog.remove();
+        }
         return;
     }
+
     if (!card) {
         slot.appendChild(buildMonitorUpdateCard(info));
-        return;
-    }
-
-    const latest = typeof info.latest === 'string' ? info.latest : '';
-    const version = card.querySelector('.update-card-version');
-    if (version && version.textContent !== latest) version.textContent = latest;
-
-    const href = monitorReleaseUrl(info.url);
-    let link = card.querySelector('.monitor-update-link');
-    if (!href) {
-        if (link) link.remove();
-    } else if (!link) {
-        card.insertBefore(
-            buildMonitorReleaseLink(href),
-            card.querySelector('.monitor-update-notes')
-        );
-    } else if (link.getAttribute('href') !== href) {
-        link.href = href;
-    }
-
-    const notes = noteBlocks(info.notes);
-    let details = card.querySelector('.monitor-update-notes');
-    if (!notes.length) {
-        if (details) details.remove();
-    } else if (!details) {
-        card.appendChild(buildMonitorNotes(notes));
     } else {
-        const key = JSON.stringify(notes);
-        if (details.dataset.notes !== key) {
-            details.dataset.notes = key;
-            const body = details.querySelector('.monitor-update-notes-text');
-            if (body) {
-                body.replaceChildren();
-                appendNoteBlocks(body, notes);
-            }
+        const latest = typeof info.latest === 'string' ? info.latest : '';
+        const version = card.querySelector('.update-card-version');
+        if (version && version.textContent !== latest) version.textContent = latest;
+        if (!card.querySelector('[data-release-dialog]')) {
+            card.appendChild(buildMonitorReleaseButton());
         }
+    }
+
+    const dialog = byId('releaseNotesDialog');
+    if (!dialog) {
+        const created = buildMonitorReleaseDialog(info);
+        document.body.appendChild(created);
+        bindReleaseDialog(created);
+    } else {
+        updateMonitorReleaseDialog(dialog, info);
     }
 }
 
@@ -851,6 +979,7 @@ function initLiveStream(streamStatus) {
 
 document.addEventListener('DOMContentLoaded', () => {
     initThemeButton();
+    initReleaseDialogs();
     const streamStatus = byId('streamStatus');
     if (!streamStatus) return;
 
