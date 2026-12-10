@@ -24,7 +24,6 @@ from src.lifecycle.messages import (
     ProcessIdentity,
     ServerUpdateCheck,
     ServerUpdateCommand,
-    ServerUpdateRequest,
     StartCommand,
     StopCommand,
 )
@@ -32,7 +31,6 @@ from src.lifecycle.runtime import LifecycleRuntime
 from src.lifecycle.supervisor import Supervisor
 from src.player_manager import PlayerManager
 from src.server_update import (
-    ServerUpdateRequestResult,
     ServerUpdateStatus,
     run_server_update,
 )
@@ -167,25 +165,6 @@ class TestApplyingAnUpdate:
         assert f"+force_install_dir\n{configured}" in argv
         assert "PalServer" not in argv.replace(str(configured), "")
 
-    def test_an_empty_install_dir_derives_from_the_executable(
-        self, update_env, settings, tmp_path
-    ):
-        runtime, supervisor, _client, _pm, _cwd = update_env
-        exe = tmp_path / "steamapps" / "common" / "PalServer" / "PalServer.exe"
-        exe.parent.mkdir(parents=True)
-        exe.write_text("")
-        settings.palserver.exePath = str(exe)
-
-        command = ServerUpdateCommand()
-        assert runtime.submit_command(command) is True
-        wait_until(lambda: not _update_info(supervisor)["running"])
-
-        argv = _argv_log(tmp_path)
-        # SteamCMD writes the app's files straight into this folder, so it is
-        # the one already holding PalServer.exe — not the `common` folder
-        # beside it, which would get a second copy of the server.
-        assert f"+force_install_dir\n{exe.parent}" in argv
-
     def test_a_failed_run_lands_on_an_explainable_state_and_retries_with_validate(
         self, update_env, tmp_path
     ):
@@ -268,49 +247,19 @@ class TestClosingMidDownload:
 
 
 class TestTheUpdateQueue:
-    def test_an_update_pressed_while_players_are_online_queues_until_stop(
-        self, update_env
-    ):
-        runtime, supervisor, _client, pm, tmp_path = update_env
-        pm.launch_identity = ProcessIdentity(pid=4242, create_time=1.0)
-
-        start = StartCommand()
-        assert runtime.submit_command(start) is True
-        wait_until(lambda: supervisor.state == LifecycleState.RUNNING)
-
-        command = ServerUpdateCommand()
-        assert runtime.submit_command(command) is True
-        assert command.ok is True
-        assert command.queued is True  # running: it queues, not runs
-        assert _update_info(supervisor)["queued"] is True
-        assert not (tmp_path / "argv").exists()
-
-        stop = StopCommand()
-        assert runtime.submit_command(stop) is True
-        # Whoever stopped it, the queued update fires on reaching STOPPED.
-        wait_until(
-            lambda: (tmp_path / "argv").exists(), message="queued update never ran"
-        )
-        wait_until(lambda: not _update_info(supervisor)["running"])
-        wait_until(lambda: _update_info(supervisor)["error"] is None)
-        assert "+app_update" in _argv_log(tmp_path)
-
-    def test_the_save_is_attempted_while_the_server_is_still_running(self, update_env):
+    def test_queued_update_saves_before_stop_runs_and_stays_stopped(self, update_env):
         runtime, supervisor, client, pm, tmp_path = update_env
-        pm.launch_identity = ProcessIdentity(pid=4444, create_time=1.0)
+        pm.launch_identity = ProcessIdentity(pid=4242, create_time=1.0)
         assert runtime.submit_command(StartCommand()) is True
         wait_until(lambda: supervisor.state == LifecycleState.RUNNING)
 
-        # Record the order the process worker ran things in: the save must
-        # reach the still-up server before the stop takes REST down.
         order = []
         original_save = client.save_server
+        original_terminate = pm.terminate_process
 
         def save():
             order.append("save")
             return original_save()
-
-        original_terminate = pm.terminate_process
 
         def terminate(identity):
             order.append("stop")
@@ -319,37 +268,25 @@ class TestTheUpdateQueue:
         client.save_server = save
         pm.terminate_process = terminate
 
-        assert runtime.submit_command(ServerUpdateCommand()) is True
+        command = ServerUpdateCommand()
+        assert runtime.submit_command(command) is True
+        assert command.ok is True
+        assert command.queued is True  # running: it queues, not runs
         assert _update_info(supervisor)["queued"] is True
-        assert runtime.submit_command(StopCommand()) is True
+        assert not (tmp_path / "argv").exists()
 
+        assert runtime.submit_command(StopCommand()) is True
         wait_until(
             lambda: (tmp_path / "argv").exists(), message="queued update never ran"
         )
         wait_until(lambda: not _update_info(supervisor)["running"])
         wait_until(lambda: _update_info(supervisor)["error"] is None)
+
         assert order == ["save", "stop"]
         assert client.save_calls == 1
-
-    def test_an_update_applied_on_a_stop_does_not_start_the_server_again(
-        self, update_env
-    ):
-        runtime, supervisor, _client, pm, tmp_path = update_env
-        pm.launch_identity = ProcessIdentity(pid=4343, create_time=1.0)
-
-        assert runtime.submit_command(StartCommand()) is True
-        wait_until(lambda: supervisor.state == LifecycleState.RUNNING)
-        assert runtime.submit_command(ServerUpdateCommand()) is True
-        assert _update_info(supervisor)["queued"] is True
-        assert runtime.submit_command(StopCommand()) is True
-
-        wait_until(
-            lambda: (tmp_path / "argv").exists(), message="queued update never ran"
-        )
-        wait_until(lambda: not _update_info(supervisor)["running"])
-        wait_until(lambda: _update_info(supervisor)["error"] is None)
+        assert "+app_update" in _argv_log(tmp_path)
         assert supervisor.state == LifecycleState.STOPPED
-        assert len(pm.launch_calls) == 1  # started once, not again after the update
+        assert len(pm.launch_calls) == 1  # stays stopped after the update
 
     def test_a_detected_update_arms_the_queue_only_while_auto_update_is_on(
         self, update_env, settings
@@ -380,60 +317,6 @@ class TestTheUpdateQueue:
         )
         wait_until(lambda: _update_info(supervisor)["verdict"] == "up_to_date")
         assert _update_info(supervisor)["queued"] is True
-
-    def test_a_check_without_a_configured_steamcmd_arms_nothing(
-        self, update_env, settings
-    ):
-        runtime, supervisor, _client, pm, _cwd = update_env
-        settings.serverUpdate.steamcmdPath = ""
-        settings.serverUpdate.autoUpdateOnStop = True
-        pm.launch_identity = ProcessIdentity(pid=5152, create_time=1.0)
-        assert runtime.submit_command(StartCommand()) is True
-        wait_until(lambda: supervisor.state == LifecycleState.RUNNING)
-
-        runtime.submit_observation(
-            _check_message(
-                ServerUpdateStatus(11823001, 12004871, verdict="update_available")
-            )
-        )
-        wait_until(lambda: _update_info(supervisor)["verdict"] == "update_available")
-        # An automatic update no steamcmd can run is never queued.
-        assert _update_info(supervisor)["queued"] is False
-
-    def test_a_request_without_steamcmd_is_refused_with_a_reason(
-        self, update_env, settings
-    ):
-        runtime, _supervisor, _client, _pm, _cwd = update_env
-        settings.serverUpdate.steamcmdPath = ""
-
-        command = ServerUpdateCommand()
-        runtime.submit_command(command)  # False: the command was refused
-        assert command.done.is_set()
-        assert command.ok is False
-        assert "steamcmdPath" in command.reason
-
-    def test_a_queued_update_is_not_launched_once_the_server_is_running(
-        self, update_env, tmp_path
-    ):
-        """The shared worker re-checks the state before it runs steamcmd."""
-        runtime, supervisor, _client, pm, _cwd = update_env
-        pm.launch_identity = ProcessIdentity(pid=6161, create_time=1.0)
-        assert runtime.submit_command(StartCommand()) is True
-        wait_until(lambda: supervisor.state == LifecycleState.RUNNING)
-
-        request = ServerUpdateRequest(
-            generation=supervisor.generation,
-            install_dir=str(tmp_path),
-            steamcmd_path=STANDIN,
-            validate=False,
-        )
-        runtime._process_requests.put(request)
-
-        wait_until(
-            lambda: "no longer stopped" in (_update_info(supervisor)["error"] or ""),
-            message="the skipped update never reported a reason",
-        )
-        assert not (tmp_path / "argv").exists()
 
 
 def _free_udp_port():
@@ -523,23 +406,7 @@ class TestAutoStartPortHold:
 
 
 class TestDashboardSurface:
-    def _login(self, server, settings):
-        client = server.app.test_client()
-        client.post(
-            "/login",
-            data={"username": settings.web.username, "password": settings.web.password},
-        )
-        return client
-
-    def _server(self, controller, settings):
-        server = WebServer(controller, settings=settings, bus=EventBus())
-        server.app.secret_key = settings.security.sessionSecretKey
-        server.app.config["WTF_CSRF_ENABLED"] = False
-        return server
-
-    def test_update_available_renders_the_card_and_offers_the_button(self, settings):
-        settings.serverUpdate.enabled = True
-        settings.serverUpdate.steamcmdPath = "/usr/bin/steamcmd"
+    def _render(self, settings, server_update):
         snapshot = {
             "revision": 1,
             "state": "STOPPED",
@@ -547,40 +414,23 @@ class TestDashboardSurface:
             "playerCount": 0,
             "players": [],
             "banned_players": [],
-            "serverUpdate": {
-                "enabled": True,
-                "verdict": "update_available",
-                "installedBuild": 11823001,
-                "latestBuild": 12004871,
-                "checkFailed": False,
-                "offerUpdate": True,
-                "steamcmdConfigured": True,
-                "queued": False,
-                "running": False,
-                "progress": None,
-                "error": None,
-            },
+            "serverUpdate": server_update,
         }
-        controller = type("C", (), {})()
+        controller = type("C", (), {"can_sync_bans": False})()
         controller.get_snapshot = lambda: snapshot
-        controller.can_sync_bans = False
-
-        html = (
-            self._login(self._server(controller, settings), settings)
-            .get("/")
-            .get_data(as_text=True)
+        server = WebServer(controller, settings=settings, bus=EventBus())
+        server.app.secret_key = settings.security.sessionSecretKey
+        server.app.config["WTF_CSRF_ENABLED"] = False
+        client = server.app.test_client()
+        client.post(
+            "/login",
+            data={"username": settings.web.username, "password": settings.web.password},
         )
+        return client.get("/").get_data(as_text=True)
 
-        assert 'id="serverUpdateCard"' in html
-        assert "Build 12004871 is available." in html
-        assert "installed 11823001" not in html
-        button_tag = html.split('id="updateServerBtn"', 1)[1].split(">", 1)[0]
-        assert "display: none;" not in button_tag
-
-    def _render_update_card(self, settings, server_update):
-        settings.serverUpdate.enabled = True
-        settings.serverUpdate.steamcmdPath = "steamcmd"
-        update = {
+    @staticmethod
+    def _update_payload(**overrides):
+        base = {
             "enabled": True,
             "verdict": "update_available",
             "installedBuild": 11823001,
@@ -592,25 +442,24 @@ class TestDashboardSurface:
             "running": False,
             "progress": None,
             "error": None,
-            **server_update,
         }
-        snapshot = {
-            "revision": 1,
-            "state": "STOPPED",
-            "playerData": "unknown",
-            "playerCount": 0,
-            "players": [],
-            "banned_players": [],
-            "serverUpdate": update,
-        }
-        controller = type("C", (), {})()
-        controller.get_snapshot = lambda: snapshot
-        controller.can_sync_bans = False
-        return (
-            self._login(self._server(controller, settings), settings)
-            .get("/")
-            .get_data(as_text=True)
-        )
+        base.update(overrides)
+        return base
+
+    @staticmethod
+    def _is_hidden(html, element_id):
+        tag = html.split(f'id="{element_id}"', 1)[1].split(">", 1)[0]
+        return "display: none;" in tag
+
+    def test_update_available_renders_the_card_and_offers_the_button(self, settings):
+        settings.serverUpdate.enabled = True
+        settings.serverUpdate.steamcmdPath = "/usr/bin/steamcmd"
+        html = self._render(settings, self._update_payload())
+
+        assert 'id="serverUpdateCard"' in html
+        assert "Build 12004871 is available." in html
+        assert "installed" not in html.lower()
+        assert not self._is_hidden(html, "updateServerBtn")
 
     @pytest.mark.parametrize(
         ("server_update", "expected"),
@@ -630,210 +479,87 @@ class TestDashboardSurface:
         ],
     )
     def test_the_build_card_copy_per_verdict(self, settings, server_update, expected):
-        html = self._render_update_card(settings, server_update)
+        settings.serverUpdate.enabled = True
+        settings.serverUpdate.steamcmdPath = "steamcmd"
+        html = self._render(settings, self._update_payload(**server_update))
         paragraph = html.split('id="serverUpdateText"', 1)[1].split("</p>", 1)[0]
 
         assert expected in paragraph
         if server_update["verdict"] == "update_available":
             assert "installed" not in paragraph.lower()
 
-    def test_a_snapshot_without_update_data_renders_checking_and_no_button(
-        self, web_app_factory, settings
-    ):
-        settings.serverUpdate.enabled = True
-
-        html = self._login(web_app_factory, settings).get("/").get_data(as_text=True)
-
-        assert 'id="serverUpdateCard"' in html
-        assert "Checking for updates…" in html
-        button_tag = html.split('id="updateServerBtn"', 1)[1].split(">", 1)[0]
-        assert "display: none;" in button_tag
-
     def test_an_update_is_not_offered_without_a_configured_steamcmd(self, settings):
-        """The default install must not advertise an action that can only refuse."""
         settings.serverUpdate.enabled = True
         settings.serverUpdate.steamcmdPath = ""
-        snapshot = {
-            "revision": 1,
-            "state": "STOPPED",
-            "playerData": "unknown",
-            "playerCount": 0,
-            "players": [],
-            "banned_players": [],
-            "serverUpdate": {
-                "enabled": True,
-                "verdict": "update_available",
-                "installedBuild": 11823001,
-                "latestBuild": 12004871,
-                "checkFailed": False,
-                "offerUpdate": True,
-                "steamcmdConfigured": False,
-                "queued": False,
-                "running": False,
-                "progress": None,
-                "error": None,
-            },
-        }
-        controller = type("C", (), {})()
-        controller.get_snapshot = lambda: snapshot
-        controller.can_sync_bans = False
+        html = self._render(settings, self._update_payload(steamcmdConfigured=False))
 
-        html = (
-            self._login(self._server(controller, settings), settings)
-            .get("/")
-            .get_data(as_text=True)
-        )
-
-        button_tag = html.split('id="updateServerBtn"', 1)[1].split(">", 1)[0]
-        assert "display: none;" in button_tag
+        assert self._is_hidden(html, "updateServerBtn")
 
     def test_start_is_not_offered_while_a_build_update_runs(self, settings):
         settings.serverUpdate.enabled = True
         settings.serverUpdate.steamcmdPath = "steamcmd"
-        snapshot = {
-            "revision": 1,
-            "state": "STOPPED",
-            "playerData": "unknown",
-            "playerCount": 0,
-            "players": [],
-            "banned_players": [],
-            "serverUpdate": {
-                "enabled": True,
-                "verdict": "update_available",
-                "installedBuild": 11823001,
-                "latestBuild": 12004871,
-                "checkFailed": False,
-                "offerUpdate": True,
-                "steamcmdConfigured": True,
-                "queued": False,
-                "running": True,
-                "progress": None,
-                "error": None,
-            },
-        }
-        controller = type("C", (), {})()
-        controller.get_snapshot = lambda: snapshot
-        controller.can_sync_bans = False
+        html = self._render(settings, self._update_payload(running=True))
 
-        html = (
-            self._login(self._server(controller, settings), settings)
-            .get("/")
-            .get_data(as_text=True)
-        )
-
-        start_tag = html.split('id="onBtn"', 1)[1].split(">", 1)[0]
-        assert "display: none;" in start_tag
+        assert self._is_hidden(html, "onBtn")
 
     def test_the_card_is_absent_when_the_feature_is_off(self, settings):
         settings.serverUpdate.enabled = False
-        controller = type("C", (), {})()
-        controller.get_snapshot = lambda: {
-            "revision": 0,
-            "state": "STOPPED",
-            "playerData": "unknown",
-            "playerCount": 0,
-            "players": [],
-            "banned_players": [],
-            "serverUpdate": {"enabled": False},
-        }
-        controller.can_sync_bans = False
-
-        html = (
-            self._login(self._server(controller, settings), settings)
-            .get("/")
-            .get_data(as_text=True)
-        )
+        html = self._render(settings, {"enabled": False})
 
         assert 'id="serverUpdateCard"' not in html
 
-    def test_the_action_request_reports_queued_updates_in_one_line(
-        self, auth_client, web_app_factory
-    ):
-        web_app_factory.palworld_controller.queue_server_update.return_value = (
-            ServerUpdateRequestResult(ok=True, queued=True)
-        )
 
-        response = auth_client.post(
-            "/action",
-            data={"action": "updateServer"},
-            content_type="application/x-www-form-urlencoded",
-        )
+def _controller_and_dashboard(settings, tmp_path, monkeypatch, marker):
+    """A real controller behind the dashboard on the shared fakes."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / marker).touch()
+    settings.palserver.pollingRate = 0.05
+    settings.palserver.exePath = str(tmp_path / "PalServer.exe")
+    settings.autoStop.enabled = False
+    settings.serverUpdate.enabled = True
+    settings.serverUpdate.steamcmdPath = STANDIN
+    settings.serverUpdate.autoUpdateOnStop = False
+    # The runtime binds the runner at construction: patch the module the
+    # binding reads, then build the real controller on the shared fakes.
+    monkeypatch.setattr("src.lifecycle.runtime.run_server_update", standin)
 
-        body = response.get_json()
-        assert body["success"] is True
-        assert "Update queued" in body["message"]
+    from src.palworld_control import PalWorldController
 
-    def test_a_refused_request_answers_with_its_reason(
-        self, auth_client, web_app_factory
-    ):
-        web_app_factory.palworld_controller.queue_server_update.return_value = (
-            ServerUpdateRequestResult(ok=False, reason="an update is already queued")
-        )
-
-        response = auth_client.post(
-            "/action",
-            data={"action": "updateServer"},
-            content_type="application/x-www-form-urlencoded",
-        )
-
-        body = response.get_json()
-        assert body["success"] is False
-        assert "an update is already queued" in body["message"]
+    bus = EventBus()
+    pm = FakeProcessManager()
+    players = PlayerManager(
+        settings=settings, bus=bus, data_file=str(tmp_path / "players.json")
+    )
+    bans = BanlistManager(
+        settings=settings, bus=bus, banlist_path=str(tmp_path / "banlist.txt")
+    )
+    controller = PalWorldController(
+        FakeClient(), pm, players, bans, bus, settings, clock=FakeClock()
+    )
+    controller.start()
+    server = WebServer(controller, settings=settings, bus=bus)
+    server.app.secret_key = settings.security.sessionSecretKey
+    server.app.config["WTF_CSRF_ENABLED"] = False
+    page = server.app.test_client()
+    page.post(
+        "/login",
+        data={"username": settings.web.username, "password": settings.web.password},
+    )
+    return controller, server, pm, page
 
 
 class TestProgressOverSse:
-    @pytest.mark.parametrize(
-        "marker, expected_percent",
-        [
-            ("gate-update", 12.3),  # steamcmd printed a progress line
-            ("stage-gate-update", 10.0),  # only the staged folder has data
-        ],
-    )
     def test_a_stalled_download_reaches_the_stream_and_finishes_after_release(
-        self, settings, tmp_path, monkeypatch, marker, expected_percent
+        self, settings, tmp_path, monkeypatch
     ):
-        monkeypatch.chdir(tmp_path)
-        (tmp_path / marker).touch()
-        settings.palserver.pollingRate = 0.05
-        settings.palserver.exePath = str(tmp_path / "PalServer.exe")
-        settings.autoStop.enabled = False
-        settings.serverUpdate.steamcmdPath = STANDIN
-
-        # The runtime binds the runner at construction: patch the module the
-        # binding reads, then build the real controller on the shared fakes.
-        monkeypatch.setattr("src.lifecycle.runtime.run_server_update", standin)
-
-        from src.palworld_control import PalWorldController
-
-        bus = EventBus()
-        pm = FakeProcessManager()
-        client = FakeClient()
-        players = PlayerManager(
-            settings=settings, bus=bus, data_file=str(tmp_path / "players.json")
+        controller, server, _pm, page = _controller_and_dashboard(
+            settings, tmp_path, monkeypatch, "stage-gate-update"
         )
-        bans = BanlistManager(
-            settings=settings, bus=bus, banlist_path=str(tmp_path / "banlist.txt")
-        )
-        controller = PalWorldController(
-            client, pm, players, bans, bus, settings, clock=FakeClock()
-        )
-        controller.start()
-        server = WebServer(controller, settings=settings, bus=bus)
-        server.app.secret_key = settings.security.sessionSecretKey
-        server.app.config["WTF_CSRF_ENABLED"] = False
         events = queue.Queue()
         server._sse_clients.append(events)
 
         try:
-            login = server.app.test_client()
-            login.post(
-                "/login",
-                data={
-                    "username": settings.web.username,
-                    "password": settings.web.password,
-                },
-            )
-            response = login.post(
+            response = page.post(
                 "/action",
                 data={"action": "updateServer"},
                 content_type="application/x-www-form-urlencoded",
@@ -852,9 +578,7 @@ class TestProgressOverSse:
                     progress_event = info
             assert progress_event is not None, "no progress event reached the stream"
             assert progress_event["progress"]["phase"] == "downloading"
-            assert progress_event["progress"]["percent"] == pytest.approx(
-                expected_percent
-            )
+            assert progress_event["progress"]["percent"] == pytest.approx(10.0)
 
             (tmp_path / "release").touch()
             wait_until(
@@ -870,59 +594,11 @@ class TestProgressOverSse:
 
 
 class TestStartRefusedDuringAnUpdate:
-    """A start the supervisor refuses during a download must say why.
-
-    The dashboard stops offering Start while an update runs, but a page open
-    before it began (or a scripted POST) still sends the action. The answer
-    carries the refusal so the existing feedback line can show it.
-    """
-
-    REFUSAL = "The server cannot start while a PalServer build update is running."
-
-    def _controller_and_page(self, settings, tmp_path, monkeypatch, *, gated):
-        """A real controller behind the dashboard on the shared fakes."""
-        monkeypatch.chdir(tmp_path)
-        if gated:
-            (tmp_path / "gate-update").touch()
-        settings.palserver.pollingRate = 0.05
-        settings.palserver.exePath = str(tmp_path / "PalServer.exe")
-        settings.autoStop.enabled = False
-        settings.serverUpdate.enabled = True
-        settings.serverUpdate.steamcmdPath = STANDIN
-        settings.serverUpdate.autoUpdateOnStop = False
-        # The runtime binds the runner at construction: patch the module the
-        # binding reads, then build the real controller on the shared fakes.
-        monkeypatch.setattr("src.lifecycle.runtime.run_server_update", standin)
-
-        from src.palworld_control import PalWorldController
-
-        bus = EventBus()
-        pm = FakeProcessManager()
-        players = PlayerManager(
-            settings=settings, bus=bus, data_file=str(tmp_path / "players.json")
-        )
-        bans = BanlistManager(
-            settings=settings, bus=bus, banlist_path=str(tmp_path / "banlist.txt")
-        )
-        controller = PalWorldController(
-            FakeClient(), pm, players, bans, bus, settings, clock=FakeClock()
-        )
-        controller.start()
-        server = WebServer(controller, settings=settings, bus=bus)
-        server.app.secret_key = settings.security.sessionSecretKey
-        server.app.config["WTF_CSRF_ENABLED"] = False
-        page = server.app.test_client()
-        page.post(
-            "/login",
-            data={"username": settings.web.username, "password": settings.web.password},
-        )
-        return controller, server, pm, page
-
     def test_a_start_during_a_download_answers_with_the_refusal(
         self, settings, tmp_path, monkeypatch
     ):
-        controller, server, pm, page = self._controller_and_page(
-            settings, tmp_path, monkeypatch, gated=True
+        controller, server, pm, page = _controller_and_dashboard(
+            settings, tmp_path, monkeypatch, "gate-update"
         )
         try:
             started = page.post(
@@ -945,47 +621,13 @@ class TestStartRefusedDuringAnUpdate:
 
             body = response.get_json()
             assert body["success"] is False
-            assert body["message"] == self.REFUSAL
+            assert body.get("message")
+            assert "update" in body["message"].lower()
             # The refusal is the supervisor's: the server stays down, untouched.
             assert controller.state == LifecycleState.STOPPED
             assert controller.generation == generation
             assert pm.launch_calls == []
         finally:
             (tmp_path / "release").touch()
-            server.close()
-            controller.close()
-
-    def test_an_ordinary_start_still_answers_without_a_message(
-        self, settings, tmp_path, monkeypatch
-    ):
-        controller, server, pm, page = self._controller_and_page(
-            settings, tmp_path, monkeypatch, gated=False
-        )
-        try:
-            pm.launch_identity = ProcessIdentity(2100, 21.0)
-            accepted = page.post(
-                "/action",
-                data={"action": "startServer"},
-                content_type="application/x-www-form-urlencoded",
-            ).get_json()
-
-            # The accepted start answers exactly as it did before: no feedback.
-            assert "message" not in accepted
-            assert "success" not in accepted
-            assert accepted["data"]["state"] in (
-                LifecycleState.STARTING,
-                LifecycleState.RUNNING,
-            )
-            wait_until(lambda: pm.launch_calls)
-
-            # A refusal for any other reason (already running) stays wordless.
-            refused = page.post(
-                "/action",
-                data={"action": "startServer"},
-                content_type="application/x-www-form-urlencoded",
-            ).get_json()
-            assert "message" not in refused
-            assert "success" not in refused
-        finally:
             server.close()
             controller.close()

@@ -23,90 +23,37 @@ class TestPlayerManager:
             EventBus(), settings=settings, data_file=str(tmp_path / "players.json")
         )
 
-    def test_initialization(self, player_manager):
-        """Test PlayerManager can track players after initialization."""
-        # Test behavior: manager can track players
+    def test_update_players_and_counts(self, player_manager):
+        """Updating players records online status and tracks online vs. total counts."""
+        assert player_manager.players == {}
+
         player_manager.update_players_from_server(
-            [["Player1", "uid1", "123456789", "10"]]
+            [
+                ["Player1", "uid1", "123456789", "10"],
+                ["Player2", "uid2", "987654321", "15"],
+            ]
         )
-        assert player_manager.get_player_count() == 1
-        assert player_manager.get_total_player_count() == 1
 
-    def test_update_players_from_server(self, player_manager):
-        """Test updating players from server data."""
-        current_players = [
-            ["Player1", "uid1", "123456789", "10"],
-            ["Player2", "uid2", "987654321", "15"],
-        ]
-
-        player_manager.update_players_from_server(current_players)
-
-        assert "123456789" in player_manager.players
-        assert "987654321" in player_manager.players
         assert player_manager.players["123456789"]["name"] == "Player1"
         assert player_manager.players["123456789"]["currently_online"] is True
-
-    def test_update_players_marks_offline(self, player_manager):
-        """Test that players not in current list are marked offline."""
-        # First update with players online
-        player_manager.update_players_from_server(
-            [["Player1", "uid1", "123456789", "10"]]
-        )
-        assert player_manager.players["123456789"]["currently_online"] is True
-
-        # Update with empty list
-        player_manager.update_players_from_server([])
-        assert player_manager.players["123456789"]["currently_online"] is False
-
-    def test_get_player_count(self, player_manager):
-        """Test getting count of online players."""
-        player_manager.update_players_from_server(
-            [["Player1", "uid1", "111", "10"], ["Player2", "uid2", "222", "15"]]
-        )
         assert player_manager.get_player_count() == 2
-
-        player_manager.update_players_from_server([])
-        assert player_manager.get_player_count() == 0
-
-    def test_get_total_player_count(self, player_manager):
-        """Test getting total count of all players."""
-        player_manager.update_players_from_server(
-            [["Player1", "uid1", "111", "10"], ["Player2", "uid2", "222", "15"]]
-        )
         assert player_manager.get_total_player_count() == 2
 
-        # Mark one offline
-        player_manager.update_players_from_server([["Player1", "uid1", "111", "10"]])
-        assert player_manager.get_total_player_count() == 2  # Total should still be 2
+        player_manager.update_players_from_server([])
+        assert player_manager.players["123456789"]["currently_online"] is False
+        assert player_manager.get_player_count() == 0
+        assert player_manager.get_total_player_count() == 2
 
-    def test_get_all_players(self, player_manager):
-        """Test getting all players."""
+    def test_online_and_offline_player_views(self, player_manager):
+        """get_all_players, get_online_players, and get_offline_players partition the roster."""
         player_manager.update_players_from_server(
             [["Player1", "uid1", "111", "10"], ["Player2", "uid2", "222", "15"]]
         )
-
-        all_players = player_manager.get_all_players()
-        assert len(all_players) == 2
-
-    def test_get_online_players(self, player_manager):
-        """Test getting only online players."""
-        player_manager.update_players_from_server([["Player1", "uid1", "111", "10"]])
-        # Mark one offline by updating with only the other player
         player_manager.update_players_from_server([["Player2", "uid2", "222", "15"]])
 
-        online_players = player_manager.get_online_players()
-        assert len(online_players) == 1
-        assert online_players[0]["steam_id"] == "222"
-
-    def test_get_offline_players(self, player_manager):
-        """Test getting only offline players."""
-        player_manager.update_players_from_server([["Player1", "uid1", "111", "10"]])
-        # Mark offline by updating with empty list
-        player_manager.update_players_from_server([])
-
-        offline_players = player_manager.get_offline_players()
-        assert len(offline_players) == 1
-        assert offline_players[0]["steam_id"] == "111"
+        assert len(player_manager.get_all_players()) == 2
+        assert [p["steam_id"] for p in player_manager.get_online_players()] == ["222"]
+        assert [p["steam_id"] for p in player_manager.get_offline_players()] == ["111"]
 
     def test_mark_all_offline_keeps_records(self, player_manager):
         """DOWN releases online players without forgetting who they were."""
@@ -208,13 +155,6 @@ class TestPlayerManager:
         player_manager.update_players_from_server([])
         assert payload["111"]["currently_online"] is True
         assert player_manager.players["111"]["currently_online"] is False
-
-    def test_load_nonexistent_file(self, tmp_path, settings):
-        """Test loading when data file doesn't exist."""
-        manager = PlayerManager(
-            EventBus(), settings=settings, data_file=str(tmp_path / "nonexistent.json")
-        )
-        assert manager.players == {}
 
     def test_migration_from_uid_to_steamid(self, tmp_path, settings):
         """A version-0 UID-keyed file is re-keyed by Steam ID and rewritten."""

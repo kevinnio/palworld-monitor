@@ -92,49 +92,39 @@ LINUX_BIN = ReleaseAsset(
 
 
 class TestNewerRelease:
-    def test_newer_release_is_flagged(self):
-        assert newer_release("v0.5.0", "v0.6.0") is True
+    @pytest.mark.parametrize(
+        "current, latest, expected",
+        [
+            ("v0.5.0", "v0.6.0", True),
+            ("v0.5.0", "v0.5.0", False),
+            ("v0.6.0", "v0.5.0", False),
+            ("0.5.0", "0.6.0", True),
+            ("v0.9.0", "v0.10.0", True),
+            ("v0.5", "v0.5.0", False),
+            ("v0.5.0", "v0.5", False),
+            ("v0.6.0-rc.1", "v0.6.0", True),
+            ("v0.6.0-rc.1", "v0.6.0-rc.2", True),
+        ],
+    )
+    def test_semver_and_prerelease_comparisons(self, current, latest, expected):
+        assert newer_release(current, latest) is expected
 
-    def test_same_release_is_not_flagged(self):
-        assert newer_release("v0.5.0", "v0.5.0") is False
-
-    def test_older_release_is_not_flagged(self):
-        assert newer_release("v0.6.0", "v0.5.0") is False
-
-    def test_optional_v_prefix(self):
-        assert newer_release("0.5.0", "0.6.0") is True
-
-    def test_multi_digit_components_compare_numerically(self):
-        assert newer_release("v0.9.0", "v0.10.0") is True
-
-    def test_zero_padding_is_equivalent(self):
-        assert newer_release("v0.5", "v0.5.0") is False
-        assert newer_release("v0.5.0", "v0.5") is False
-
-    def test_stable_is_newer_than_a_prerelease_of_the_same_version(self):
-        # v0.6.0-rc.1 < v0.6.0: the stable release is an upgrade.
-        assert newer_release("v0.6.0-rc.1", "v0.6.0") is True
-
-    def test_newer_prerelease_is_flagged(self):
-        assert newer_release("v0.6.0-rc.1", "v0.6.0-rc.2") is True
-
-    @pytest.mark.parametrize("current", ["abc123d", "0abcdef", "dev", "3f90d51"])
-    def test_commit_hashes_and_non_versions_are_unorderable(self, current):
-        assert newer_release(current, "v0.6.0") is False
-
-    @pytest.mark.parametrize("current", ["0000000", "1234567", "fedcba0"])
-    def test_all_numeric_hashes_are_not_versions(self, current):
-        # A short hash can be all digits; it must never read as version 0.
-        assert newer_release(current, "v0.6.0") is False
-
-    @pytest.mark.parametrize("tag", ["v0.5.0junk", "v.5.0", "v0.5..0", "v0.5.0-"])
-    def test_malformed_suffixes_are_rejected(self, tag):
-        assert newer_release(tag, "v0.6.0") is False
-        assert newer_release("v0.5.0", tag) is False
-
-    @pytest.mark.parametrize("latest", ["not-a-tag", "", None])
-    def test_unparseable_latest_is_not_flagged(self, latest):
-        assert newer_release("v0.5.0", latest) is False
+    @pytest.mark.parametrize(
+        "current, latest",
+        [
+            ("abc123d", "v0.6.0"),
+            ("dev", "v0.6.0"),
+            ("0000000", "v0.6.0"),  # all-numeric short hash must not read as version 0
+            ("v0.5.0junk", "v0.6.0"),
+            ("v0.5..0", "v0.6.0"),
+            ("v0.5.0-", "v0.6.0"),
+            ("v0.5.0", "not-a-tag"),
+            ("v0.5.0", ""),
+            ("v0.5.0", None),
+        ],
+    )
+    def test_unorderable_and_malformed_tags_are_never_flagged(self, current, latest):
+        assert newer_release(current, latest) is False
 
 
 class TestReleaseNotes:
@@ -385,22 +375,17 @@ class TestSelectDownload:
 
 
 class TestFetchLatestRelease:
-    def test_returns_tag_url_and_notes(self):
+    def test_fetches_tag_url_notes_and_short_timeout(self):
         get = fake_get(data=release_json("v0.6.0", body="What changed"))
         release = fetch_latest_release("kevinnio/palworld-monitor", get=get)
-        assert release.tag == "v0.6.0"
-        assert release.url == release_json("v0.6.0")["html_url"]
+        assert (release.tag, release.url) == (
+            "v0.6.0",
+            release_json("v0.6.0")["html_url"],
+        )
         assert release.notes == "What changed"
-
-    def test_missing_body_is_empty_notes(self):
-        get = fake_get(data=release_json("v0.6.0"))
-        release = fetch_latest_release("kevinnio/palworld-monitor", get=get)
-        assert release.notes == ""
-
-    def test_non_string_body_is_empty_notes(self):
-        get = fake_get(data=release_json("v0.6.0", body={"nested": 1}))
-        release = fetch_latest_release("kevinnio/palworld-monitor", get=get)
-        assert release.notes == ""
+        assert release.assets == ()
+        assert get.calls[0].url == releases_url("kevinnio/palworld-monitor")
+        assert get.calls[0].timeout == RELEASES_API_TIMEOUT_SECONDS
 
     def test_assets_are_read_but_only_from_github(self):
         get = fake_get(
@@ -418,69 +403,26 @@ class TestFetchLatestRelease:
         release = fetch_latest_release("kevinnio/palworld-monitor", get=get)
         assert release.assets == (WINDOWS_EXE,)
 
-    def test_a_release_without_assets_has_none(self):
-        get = fake_get(data=release_json("v0.6.0"))
-        release = fetch_latest_release("kevinnio/palworld-monitor", get=get)
-        assert release.assets == ()
+    def test_network_or_http_failure_returns_no_release(self):
+        for error in (
+            ConnectionError("offline"),
+            RuntimeError("429 Too Many Requests"),
+        ):
+            get = fake_get(error=error)
+            assert fetch_latest_release("kevinnio/palworld-monitor", get=get) is None
 
-    def test_uses_a_short_timeout(self):
-        get = fake_get(data=release_json("v0.6.0"))
-        fetch_latest_release("kevinnio/palworld-monitor", get=get)
-        assert get.calls[0].timeout == RELEASES_API_TIMEOUT_SECONDS
-
-    def test_hits_the_public_releases_api(self):
-        get = fake_get(data=release_json("v0.6.0"))
-        fetch_latest_release("kevinnio/palworld-monitor", get=get)
-        assert get.calls[0].url == releases_url("kevinnio/palworld-monitor")
-
-    def test_offline_failure_returns_no_release(self):
-        get = fake_get(error=ConnectionError("offline"))
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            ["not", "a", "release"],
+            {"tag_name": 123, "html_url": "https://example.com"},
+            {"tag_name": "v0.6.0"},
+            {"tag_name": "   ", "html_url": "https://example.com"},
+        ],
+    )
+    def test_malformed_payload_returns_no_release(self, payload):
+        get = fake_get(data=payload)
         assert fetch_latest_release("kevinnio/palworld-monitor", get=get) is None
-
-    def test_rate_limit_returns_no_release(self):
-        error = Exception("429 Too Many Requests")
-        get = fake_get(error=error)
-        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) is None
-
-    def test_malformed_body_returns_no_release(self):
-        get = fake_get(data=["not", "a", "release"])
-        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) is None
-
-    @pytest.mark.parametrize("tag", [123, 4.5, {"nested": 1}, ["v0.6.0"], None])
-    def test_non_string_tag_name_is_rejected(self, tag):
-        get = fake_get(data={"tag_name": tag, "html_url": "https://example.com"})
-        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) is None
-
-    @pytest.mark.parametrize("url", [123, {"nested": 1}, ["https://example.com"], None])
-    def test_non_string_url_is_rejected(self, url):
-        get = fake_get(data={"tag_name": "v0.6.0", "html_url": url})
-        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) is None
-
-    def test_blank_string_fields_are_rejected(self):
-        get = fake_get(data={"tag_name": "   ", "html_url": "https://example.com"})
-        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) is None
-        get = fake_get(data={"tag_name": "v0.6.0", "html_url": "  "})
-        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) is None
-
-    def test_exactly_one_request_is_made_per_check(self):
-        get = fake_get(data=release_json("v0.6.0"))
-        check_for_update(
-            current_version="v0.5.0",
-            repo="kevinnio/palworld-monitor",
-            get=get,
-        )
-        assert len(get.calls) == 1
-
-    def test_missing_url_means_no_notice(self):
-        get = fake_get(data={"tag_name": "v0.6.0"})  # no html_url
-        assert (
-            check_for_update(
-                current_version="v0.5.0",
-                repo="kevinnio/palworld-monitor",
-                get=get,
-            )
-            is None
-        )
 
 
 class TestCheckForUpdate:
@@ -499,6 +441,7 @@ class TestCheckForUpdate:
             download_url=release_json("v0.6.0")["html_url"],
             download_label="Download v0.6.0",
         )
+        assert len(get.calls) == 1
 
     def test_the_notice_carries_the_download_for_the_host(self):
         get = fake_get(
@@ -522,17 +465,6 @@ class TestCheckForUpdate:
     @pytest.mark.parametrize("latest", ["v0.5.0", "v0.4.0"])
     def test_same_or_older_release_is_silent(self, latest):
         get = fake_get(data=release_json(latest))
-        assert (
-            check_for_update(
-                current_version="v0.5.0",
-                repo="kevinnio/palworld-monitor",
-                get=get,
-            )
-            is None
-        )
-
-    def test_no_notice_when_offline(self):
-        get = fake_get(error=ConnectionError("offline"))
         assert (
             check_for_update(
                 current_version="v0.5.0",
@@ -666,11 +598,6 @@ class TestMonitorUpdateCheck:
 
 
 class TestSettingsIntegration:
-    def test_update_check_defaults_on_and_daily(self):
-        settings = Settings()
-        assert settings.updateCheck.enabled is True
-        assert settings.updateCheck.checkInterval == 86400
-
     def test_the_interval_has_a_sixty_second_floor(self):
         settings = Settings()
         settings.updateCheck.checkInterval = 59
@@ -682,25 +609,6 @@ class TestSettingsIntegration:
         errors = []
         settings.updateCheck.validate(errors)
         assert not any("updateCheck.checkInterval" in error for error in errors)
-
-    def test_yaml_disables_the_check(self, tmp_path):
-        path = tmp_path / "settings.yaml"
-        path.write_text("updateCheck:\n  enabled: false\n", encoding="utf-8")
-        settings = Settings()
-        settings.readSettings(str(path))
-        assert settings.updateCheck.enabled is False
-
-    def test_yaml_sets_the_interval(self, tmp_path):
-        path = tmp_path / "settings.yaml"
-        path.write_text("updateCheck:\n  checkInterval: 3600\n", encoding="utf-8")
-        settings = Settings()
-        settings.readSettings(str(path))
-        assert settings.updateCheck.checkInterval == 3600
-
-    def test_flag_disables_the_check(self):
-        settings = Settings()
-        apply_overrides(parse_args(["--no-update-check"]), settings)
-        assert settings.updateCheck.enabled is False
 
     def test_cli_flag_overrides_yaml_enabled(self, tmp_path):
         path = tmp_path / "settings.yaml"

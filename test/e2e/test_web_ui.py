@@ -65,25 +65,8 @@ def _start_server(page: Page):
     expect(page.locator(".status-online")).to_have_count(3, timeout=30000)
 
 
-def test_login_and_dashboard_loads(logged_in_page):
-    """Sign in and verify the dashboard renders its player panel."""
-    logged_in_page.wait_for_timeout(3500)
-    players_info = logged_in_page.locator("#playersInfo")
-    expect(players_info).to_be_visible()
-
-    text = players_info.inner_text()
-    assert "Player" in text or "No players found" in text
-
-
-def test_server_lifecycle(logged_in_page):
-    """Start the dummy server, read its roster, then stop it through the UI."""
-    _start_server(logged_in_page)
-    _stop_server(logged_in_page)
-    time.sleep(6)  # Let the restart cooldown expire for the next test.
-
-
 def test_player_management(logged_in_page):
-    """Verify the dummy roster, then kick, ban, and unban a player."""
+    """Sign in, start the dummy server, verify its roster, kick/ban/unban, and stop it."""
     _start_server(logged_in_page)
 
     logged_in_page.get_by_role("button", name="Kick TestPlayer1").click(timeout=5000)

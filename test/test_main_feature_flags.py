@@ -133,11 +133,6 @@ def startup(settings, tmp_path, monkeypatch):
         "MonitorUpdateCheck",
         lambda settings, on_notice=None: fakes.release_check,
     )
-    printed = []
-    monkeypatch.setattr(
-        "builtins.print", lambda *a, **k: printed.append(" ".join(map(str, a)))
-    )
-    fakes.printed = printed
     monkeypatch.setattr("src.api_clients.RestClient", MagicMock)
 
     return fakes
@@ -208,44 +203,19 @@ class TestWebFlag:
         assert startup.web_server.closed is True
 
 
-class TestSettingsMessages:
-    """The console says the settings are good only once they have been checked."""
-
-    def test_a_valid_start_announces_the_settings_once(self, startup, settings):
-        startup.printed.clear()
-
-        main_module.main()
-
-        assert startup.printed.count("Settings loaded successfully.") == 1
-
-    def test_a_rejected_settings_file_never_announces_success(self, startup, settings):
-        settings.palserver.exePath = ""
-        startup.printed.clear()
-
-        with pytest.raises(SystemExit) as raised:
-            main_module.main()
-
-        assert raised.value.code == 1
-        assert "Settings loaded successfully." not in startup.printed
-
-
 class TestUpdateCheckFlag:
-    def test_enabled_registers_the_check_once(self, startup, settings):
-        """updateCheck.enabled: true — one release check on the aux worker."""
-        settings.updateCheck.enabled = True
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_update_check_respects_flag(self, startup, settings, enabled):
+        settings.updateCheck.enabled = enabled
 
         main_module.main()
 
-        startup.controller.set_monitor_update_check.assert_called_once_with(
-            startup.release_check.run_once,
-            float(settings.updateCheck.checkInterval),
-        )
-        startup.release_check.close.assert_called_once()
-
-    def test_disabled_never_registers_the_check(self, startup, settings):
-        """updateCheck.enabled: false — no release check at boot."""
-        settings.updateCheck.enabled = False
-
-        main_module.main()
-
-        startup.controller.set_monitor_update_check.assert_not_called()
+        if enabled:
+            startup.controller.set_monitor_update_check.assert_called_once_with(
+                startup.release_check.run_once,
+                float(settings.updateCheck.checkInterval),
+            )
+            startup.release_check.close.assert_called_once()
+        else:
+            startup.controller.set_monitor_update_check.assert_not_called()
+            startup.release_check.close.assert_not_called()

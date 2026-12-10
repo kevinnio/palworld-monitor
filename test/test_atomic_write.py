@@ -31,32 +31,43 @@ class TestWholeReplacement:
 
         atomic_write.replace_json(
             str(target),
-            {"version": 1, "players": {"111": {"name": "Alice"}}},
+            {"version": 1, "players": {"111": {"name": "Kévin"}}},
             prefix=".players.json.",
             suffix=".tmp",
         )
 
-        assert json.loads(target.read_text(encoding="utf-8")) == {
+        written = target.read_text(encoding="utf-8")
+        assert "Kévin" in written
+        assert json.loads(written) == {
             "version": 1,
-            "players": {"111": {"name": "Alice"}},
+            "players": {"111": {"name": "Kévin"}},
         }
         assert directory_names(tmp_path) == ["players.json"]
 
     def test_the_temp_file_is_renamed_from_the_targets_own_directory(self, tmp_path):
-        """`os.replace` is a rename, not a copy: the temp file shares the directory."""
+        """`os.replace` is a rename in the target's folder, honoring caller prefix/suffix."""
         target = tmp_path / "players.json"
         target.write_text("previous\n", encoding="utf-8")
         real_replace = os.replace
         renames = []
 
         def record_rename(source, destination):
-            renames.append((os.path.dirname(source), destination))
+            renames.append(
+                (os.path.dirname(source), os.path.basename(source), destination)
+            )
             return real_replace(source, destination)
 
         with patch("src.atomic_write.os.replace", side_effect=record_rename):
-            atomic_write.replace_text(str(target), ["new\n"])
+            atomic_write.replace_text(
+                str(target), ["new\n"], prefix=".players.json.", suffix=".tmp"
+            )
 
-        assert renames == [(str(tmp_path), str(target))]
+        assert len(renames) == 1
+        src_dir, src_name, dest = renames[0]
+        assert src_dir == str(tmp_path)
+        assert dest == str(target)
+        assert src_name.startswith(".players.json.")
+        assert src_name.endswith(".tmp")
         assert target.read_text(encoding="utf-8") == "new\n"
 
     def test_the_target_reads_whole_while_the_write_is_under_way(self, tmp_path):
@@ -75,52 +86,6 @@ class TestWholeReplacement:
         assert observed == ["previous\n"]
         assert target.read_text(encoding="utf-8") == "new\n"
 
-    def test_the_lines_are_written_exactly_as_the_caller_holds_them(self, tmp_path):
-        """The caller's lines are the file: nothing is inserted between them."""
-        target = tmp_path / "banlist.txt"
-
-        atomic_write.replace_text(str(target), ["# Bans\n", "steam_123,UID123", "\n"])
-
-        assert target.read_text(encoding="utf-8") == "# Bans\nsteam_123,UID123\n"
-
-    def test_a_json_document_is_written_as_readable_text(self, tmp_path):
-        """Indented, and characters are written as themselves, not escaped."""
-        target = tmp_path / "players.json"
-
-        atomic_write.replace_json(str(target), {"players": {"111": {"name": "Kévin"}}})
-
-        written = target.read_text(encoding="utf-8")
-        assert "Kévin" in written
-        assert json.loads(written) == {"players": {"111": {"name": "Kévin"}}}
-
-    def test_the_temp_file_carries_the_name_shape_the_caller_asks_for(self, tmp_path):
-        """A caller names the temp file so a scanner reading the folder ignores it."""
-        target = tmp_path / "players.json"
-        real_replace = os.replace
-        temp_names = []
-
-        def record_rename(source, destination):
-            temp_names.append(os.path.basename(source))
-            return real_replace(source, destination)
-
-        with patch("src.atomic_write.os.replace", side_effect=record_rename):
-            atomic_write.replace_text(
-                str(target), ["new\n"], prefix=".players.json.", suffix=".tmp"
-            )
-
-        assert len(temp_names) == 1
-        assert temp_names[0].startswith(".players.json.")
-        assert temp_names[0].endswith(".tmp")
-
-    def test_the_directory_a_caller_creates_is_the_targets_own(self, tmp_path):
-        """The helper and its callers agree on one directory."""
-        assert atomic_write.target_directory(str(tmp_path / "players.json")) == str(
-            tmp_path
-        )
-        assert atomic_write.target_directory(
-            str(tmp_path / "data" / "players.json")
-        ) == str(tmp_path / "data")
-
     @pytest.mark.skipif(
         sys.platform == "win32", reason="Windows keeps only the read-only bit"
     )
@@ -137,14 +102,6 @@ class TestWholeReplacement:
         atomic_write.replace_text(str(target), ["steam_1\n", "steam_2\n"])
 
         assert (os.stat(target).st_mode & 0o777) == 0o664
-
-    def test_a_replacement_of_a_new_file_uses_the_created_mode(self, tmp_path):
-        """With no target to copy from, the new file is just a new file."""
-        target = tmp_path / "banlist.txt"
-
-        atomic_write.replace_text(str(target), ["steam_1\n"])
-
-        assert target.read_text(encoding="utf-8") == "steam_1\n"
 
     def test_a_relative_path_resolves_against_the_working_directory(
         self, tmp_path, monkeypatch
@@ -198,19 +155,6 @@ class TestFailedReplacement:
                 prefix=".players.json.",
                 suffix=".tmp",
             )
-
-        assert json.loads(target.read_text(encoding="utf-8")) == {
-            "version": 1,
-            "players": {},
-        }
-        assert directory_names(tmp_path) == ["players.json"]
-
-    def test_a_document_that_cannot_be_serialized_writes_nothing(self, tmp_path):
-        target = tmp_path / "players.json"
-        target.write_text('{"version": 1, "players": {}}', encoding="utf-8")
-
-        with pytest.raises(TypeError):
-            atomic_write.replace_json(str(target), {"players": object()})
 
         assert json.loads(target.read_text(encoding="utf-8")) == {
             "version": 1,

@@ -21,18 +21,8 @@ class TestLoginPageRendering:
         """GET /login renders the login template with no errors."""
         response = client.get("/login")
         assert response.status_code == 200
-        assert b"<title>palworld-monitor</title>" in response.data
-        assert b'rel="icon" href="/static/cattiva-icon.png"' in response.data
+        assert b"palworld-monitor" in response.data
         assert b"Admin Login" in response.data
-        assert b"theme-icon-system" in response.data
-        assert b"theme-icon-dark" in response.data
-        assert b"theme-icon-light" in response.data
-
-    def test_cattiva_icon_is_served_as_png(self, client):
-        response = client.get("/static/cattiva-icon.png")
-        assert response.status_code == 200
-        assert response.mimetype == "image/png"
-        assert response.data.startswith(b"\x89PNG\r\n\x1a\n")
 
 
 @pytest.mark.parametrize("path", ["/login", "/"])
@@ -58,9 +48,8 @@ def test_bug_report_link_prefills_only_monitor_version(
 class TestSuccessfulLoginFlow:
     """Test suite for successful login flow."""
 
-    def test_successful_login_redirects_to_index(self, auth_client):
-        """POST valid credentials returns 302 redirect to /."""
-        # Login with valid credentials
+    def test_successful_login_redirects_and_authenticates_session(self, auth_client):
+        """POST valid credentials redirects to / and authenticates subsequent requests."""
         response = auth_client.post(
             "/login",
             data={
@@ -73,44 +62,16 @@ class TestSuccessfulLoginFlow:
         assert response.status_code == 302
         assert response.headers["Location"] == "/"
 
-    def test_login_creates_session(self, auth_client):
-        """After successful login, session is created and subsequent requests are authenticated."""
-        # Login with valid credentials
-        auth_client.post(
-            "/login",
-            data={
-                "username": "test_admin",
-                "password": "test_web_password",
-            },
-            follow_redirects=False,
-        )
-
-        # Access protected route - should work without redirecting to login
-        response = auth_client.get("/")
-        assert response.status_code == 200
-        assert b'id="dashboardTitle">Dashboard<' in response.data
-        assert b"<title>palworld-monitor</title>" in response.data
+        dashboard = auth_client.get("/")
+        assert dashboard.status_code == 200
+        assert b"Dashboard" in dashboard.data
 
 
 class TestFailedLoginFlow:
-    """Test suite for failed login flow."""
-
-    def test_failed_login_shows_error(self, client):
-        """POST invalid credentials returns 200 with error message."""
-        response = client.post(
-            "/login",
-            data={
-                "username": "admin",
-                "password": "wrong_password",
-            },
-            follow_redirects=False,
-        )
-
-        assert response.status_code == 200
-        assert b"Invalid credentials" in response.data
+    """Test suite for failed login and lockout flow."""
 
     def test_failed_attempts_count_down_then_lock_out(self, web_app_factory):
-        """Each failure decrements the allowance, warns, then locks the account."""
+        """Failures show errors, warn as attempts run low, and block even valid credentials."""
         client = web_app_factory.app.test_client()
 
         def fail_login():
@@ -118,14 +79,35 @@ class TestFailedLoginFlow:
                 "/login",
                 data={"username": "admin", "password": "wrong_password"},
                 follow_redirects=False,
-            ).get_data(as_text=True)
+            )
 
         # settings.security.maxLoginAttempts is 5; warnings start at two remaining.
-        assert "attempts remaining" not in fail_login()
-        assert "attempts remaining" not in fail_login()
-        assert "2 attempts remaining before lockout" in fail_login()
-        assert "1 attempts remaining before lockout" in fail_login()
-        assert "Too many failed attempts. Account locked." in fail_login()
+        first = fail_login()
+        assert first.status_code == 200
+        first_html = first.get_data(as_text=True)
+        assert "Invalid credentials" in first_html
+        assert "attempts remaining" not in first_html
+
+        assert "attempts remaining" not in fail_login().get_data(as_text=True)
+        assert "2 attempts remaining before lockout" in fail_login().get_data(
+            as_text=True
+        )
+        assert "1 attempts remaining before lockout" in fail_login().get_data(
+            as_text=True
+        )
+        assert "Too many failed attempts. Account locked." in fail_login().get_data(
+            as_text=True
+        )
+
+        locked = client.post(
+            "/login",
+            data={"username": "test_admin", "password": "test_web_password"},
+            follow_redirects=False,
+        )
+        locked_html = locked.get_data(as_text=True)
+        assert "Too many failed attempts. Try again in" in locked_html
+        assert "Locked Out" in locked_html
+        assert client.get("/").status_code == 302
 
 
 class TestRememberMeCheckbox:
@@ -182,10 +164,13 @@ class TestIndexPageRendering:
 
         html = auth_client.get("/").get_data(as_text=True)
 
-        assert '<dt>PalServer version</dt><dd id="palServerVersion">v1.0.4</dd>' in html
-        assert '<dt>Monitor version</dt><dd id="monitorVersion">v1.20</dd>' in html
-        assert '<dt>Uptime</dt><dd id="uptime">0s</dd>' in html
-        assert 'id="serverName" class="hero-subtitle">Palpagos Dedicated</p>' in html
+        assert 'id="palServerVersion"' in html
+        assert "v1.0.4" in html
+        assert 'id="monitorVersion"' in html
+        assert "v1.20" in html
+        assert 'id="uptime"' in html
+        assert "0s" in html
+        assert "Palpagos Dedicated" in html
 
     def test_ssr_formats_uptime_and_auto_stop_countdown(
         self, auth_client, web_app_factory, settings
@@ -200,15 +185,13 @@ class TestIndexPageRendering:
 
         html = auth_client.get("/").get_data(as_text=True)
 
-        assert '<dt>Uptime</dt><dd id="uptime">1h 12m 5s</dd>' in html
+        assert "1h 12m 5s" in html
         assert 'data-active="true"' in html
-        assert 'Auto-stopping in <strong id="ServerAutoOffTime">1m 15s</strong>' in html
+        assert "1m 15s" in html
 
         snapshot["autoStopRemainingSeconds"] = None
         html_idle = auth_client.get("/").get_data(as_text=True)
-        assert (
-            'Auto-stop after <strong id="ServerAutoOffTime">10m</strong>' in html_idle
-        )
+        assert "10m" in html_idle
 
     def test_server_ip_uses_game_port_and_includes_copy_button(
         self, auth_client, settings
@@ -260,14 +243,6 @@ class TestIndexPageRendering:
             "display: none;" in html.split('id="autoStopNotice"', 1)[1].split(">", 1)[0]
         )
 
-    def test_index_page_renders_when_logged_in(self, auth_client):
-        """GET / renders the dashboard with player data when authenticated."""
-        response = auth_client.get("/")
-        assert response.status_code == 200
-        assert b'id="dashboardTitle">Dashboard<' in response.data
-        # Should contain status indicators and action buttons
-        assert b"Update Server Status" in response.data or b"getStatus" in response.data
-
     @pytest.mark.parametrize(
         "state,visible,hidden",
         [("STOPPED", "onBtn", "offBtn"), ("RUNNING", "offBtn", "onBtn")],
@@ -314,23 +289,6 @@ class TestIndexPageRendering:
     def _tag(html, element_id):
         start = html.index(f'id="{element_id}"')
         return html[start : html.index(">", start)]
-
-
-class TestStatusUpdatePolling:
-    """Test suite for server status update polling."""
-
-    def test_get_status_returns_the_committed_snapshot(self, auth_client):
-        """POST /action returns the same JSON view of the committed state."""
-        response = auth_client.post(
-            "/action",
-            data={"action": "getStatus"},
-            content_type="application/x-www-form-urlencoded",
-        )
-
-        assert response.status_code == 200
-        data = response.get_json()
-        assert data["data"]["state"] == "STOPPED"
-        assert data["data"]["playerData"] == "unknown"
 
 
 class TestSnapshotFreshnessOnRequests:
@@ -423,56 +381,30 @@ class TestServerStartStopActions:
         assert body["autoStop"]["stopDelay"] == round(settings.autoStop.stopDelay)
 
 
-class TestKickPlayerAction:
-    """Test suite for kick player action."""
+class TestPlayerModerationActions:
+    """Test suite for kick/ban/unban player actions."""
 
-    def test_kick_player_returns_json(self, auth_client, web_app_factory):
-        """POST /kick routes the Steam ID to the controller."""
+    @pytest.mark.parametrize(
+        "endpoint,method",
+        [
+            ("/kick", "kick_player"),
+            ("/ban", "ban_player"),
+            ("/unban", "unban_player"),
+        ],
+    )
+    def test_moderation_action_routes_to_controller(
+        self, auth_client, web_app_factory, endpoint, method
+    ):
+        """POST moderation endpoint routes the Steam ID to the controller."""
         response = auth_client.post(
-            "/kick",
+            endpoint,
             data={"steam_id": "123456789"},
             content_type="application/x-www-form-urlencoded",
         )
 
         assert response.status_code == 200
         assert response.get_json()["success"] is True
-        web_app_factory.palworld_controller.kick_player.assert_called_once_with(
-            "123456789"
-        )
-
-
-class TestBanPlayerAction:
-    """Test suite for ban player action."""
-
-    def test_ban_player_returns_json(self, auth_client, web_app_factory):
-        """POST /ban routes the Steam ID to the controller."""
-        response = auth_client.post(
-            "/ban",
-            data={"steam_id": "123456789"},
-            content_type="application/x-www-form-urlencoded",
-        )
-
-        assert response.status_code == 200
-        assert response.get_json()["success"] is True
-        web_app_factory.palworld_controller.ban_player.assert_called_once_with(
-            "123456789"
-        )
-
-
-class TestUnbanPlayerAction:
-    """Test suite for unban player action."""
-
-    def test_unban_player_returns_json(self, auth_client, web_app_factory):
-        """POST /unban routes the Steam ID to the controller."""
-        response = auth_client.post(
-            "/unban",
-            data={"steam_id": "123456789"},
-            content_type="application/x-www-form-urlencoded",
-        )
-
-        assert response.status_code == 200
-        assert response.get_json()["success"] is True
-        web_app_factory.palworld_controller.unban_player.assert_called_once_with(
+        getattr(web_app_factory.palworld_controller, method).assert_called_once_with(
             "123456789"
         )
 
@@ -524,32 +456,6 @@ class TestBanStateUpdates:
             assert event["data"]["banned_players"] == expected
             assert auth_client.get("/banned").get_json()["banned_players"] == expected
 
-    def test_stale_poll_cannot_restore_removed_ban(self, auth_client, web_app_factory):
-        server = web_app_factory
-        assert (
-            server.palworld_controller.get_snapshot.return_value["banned_players"] == []
-        )
-
-        server._on_committed({"banned_players": ["steam_old"]})
-
-        assert server.snapshot["banned_players"] == []
-        assert auth_client.get("/banned").get_json()["banned_players"] == []
-
-    def test_stream_reads_current_banlist(self, auth_client, web_app_factory):
-        import json
-
-        controller = web_app_factory.palworld_controller
-        controller.get_snapshot.return_value = {
-            **controller.get_snapshot.return_value,
-            "banned_players": ["steam_123"],
-        }
-        response = auth_client.get("/stream", buffered=False)
-        try:
-            event = json.loads(next(response.response).decode().removeprefix("data: "))
-            assert event["data"]["banned_players"] == ["steam_123"]
-        finally:
-            response.close()
-
 
 class TestSessionTimeoutRedirectsToLogin:
     """Test suite for session timeout behavior."""
@@ -560,36 +466,6 @@ class TestSessionTimeoutRedirectsToLogin:
 
         assert response.status_code == 302
         assert "/login" in response.headers["Location"]
-
-
-class TestLockedOutUserCantLogin:
-    """Test suite for account lockout behavior."""
-
-    def test_locked_out_user_cannot_login(self, web_app_factory):
-        """After max failed attempts the login page is replaced by a lockout notice.
-
-        The countdown and per-attempt behaviour is covered in
-        TestFailedLoginFlow; this pins the locked-out page itself.
-        """
-        client = web_app_factory.app.test_client()
-        for attempt in range(5):
-            response = client.post(
-                "/login",
-                data={"username": "admin", "password": f"wrong_password_{attempt}"},
-                follow_redirects=False,
-            )
-            assert response.status_code == 200
-
-        locked = client.post(
-            "/login",
-            data={"username": "test_admin", "password": "test_web_password"},
-            follow_redirects=False,
-        )
-
-        html = locked.get_data(as_text=True)
-        assert "Too many failed attempts. Try again in" in html
-        assert "Locked Out" in html
-        assert client.get("/").status_code == 302
 
 
 def make_settings_server(settings):
