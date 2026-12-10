@@ -15,12 +15,46 @@ Markers read from the working directory:
                       success line — what a still download looks like
 ``gate-update``       print one progress line, then block until ``release``
                       appears (a stalled download that keeps reporting)
+``stage-update``      stage files under the install's ``steamapps/downloading``
+                      folder and print no progress lines at all — what a real
+                      steamcmd looks like to the monitor
+``stage-gate-update`` stage one chunk, block until ``release``, stage another,
+                      then confirm — a stalled staged download
 ``silent-update``     exit 0 without printing anything
 """
 
 import sys
 import time
 from pathlib import Path
+
+APP_ID = "2394010"
+
+
+def _install_dir():
+    """The ``+force_install_dir`` argument, or None when it is absent."""
+    try:
+        return Path(sys.argv[sys.argv.index("+force_install_dir") + 1])
+    except (ValueError, IndexError):
+        return None
+
+
+def _stage(folder, chunks):
+    """Write *chunks* byte counts into the app's staging folder, one by one."""
+    if folder is None:
+        return
+    staged = folder / "steamapps" / "downloading" / APP_ID
+    staged.mkdir(parents=True, exist_ok=True)
+    for size in chunks:
+        (staged / f"chunk_{time.monotonic_ns()}.bin").write_bytes(b"x" * size)
+        time.sleep(0.08)
+
+
+def _wait_for_release(timeout=30):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if Path("release").exists():
+            return
+        time.sleep(0.05)
 
 
 def main():
@@ -60,14 +94,24 @@ def main():
         print("Success! App '2394010' fully installed.")
         return 0
 
+    if Path("stage-gate-update").exists():
+        _stage(_install_dir(), [100_000])
+        _wait_for_release()
+        _stage(_install_dir(), [100_000])
+        print("Success! App '2394010' fully installed.")
+        return 0
+
+    if Path("stage-update").exists():
+        # Three chunks, no console progress: the staged folder is the only
+        # source the monitor has.
+        _stage(_install_dir(), [100_000, 100_000, 100_000])
+        print("Success! App '2394010' fully installed.")
+        return 0
+
     if Path("gate-update").exists():
         print("Progress: 12.3% ( 100 MB / 1000 MB )")
         sys.stdout.flush()
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            if Path("release").exists():
-                break
-            time.sleep(0.05)
+        _wait_for_release()
         print("Success! App '2394010' fully installed.")
         return 0
 

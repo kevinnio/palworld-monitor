@@ -176,7 +176,13 @@ The monitor checks for PalServer build upgrades on a background timer (the
 newest build comes from Steam's build mirror, with a configured `steamcmd`
 as the fallback) and can apply them from the dashboard: the update runs
 `steamcmd +app_update 2394010` against the folder holding `PalServer`, only
-while the server is stopped, with live download progress on the dashboard.
+while the server is stopped. While it runs, the card follows the bytes
+SteamCMD stages in `steamapps/downloading/2394010` under that folder, so it
+moves even though a real SteamCMD holds its console output until it exits.
+A fresh install, where SteamCMD fetches the whole app, shows a percentage and
+byte counts. An update into an existing install transfers only the changed
+chunks, whose size Steam does not publish before the run, so the card shows
+an indeterminate bar with bytes so far and elapsed time rather than a number.
 See the `serverUpdate.*` rows in the settings table above.
 
 SteamCMD has no "install build N" argument and only the `public` branch

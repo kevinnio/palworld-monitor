@@ -276,6 +276,7 @@ class Supervisor:
                 "percent": sample.percent,
                 "bytesDone": sample.bytes_done,
                 "bytesTotal": sample.bytes_total,
+                "elapsedSeconds": sample.elapsed_seconds,
             }
         self._publish_server_update()
         return []
@@ -331,6 +332,7 @@ class Supervisor:
             ),
             steamcmd_path=update_settings.steamcmdPath,
             validate=self._update_last_failed,
+            known_full_total=self._server_update_status.download_bytes,
         )
 
     def _pending_update_requests(self) -> list:

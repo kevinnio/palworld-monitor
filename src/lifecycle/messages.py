@@ -124,23 +124,28 @@ class ServerUpdateRequest:
     Carries the generation it was armed under, the folder ``+force_install_dir``
     points at, the steamcmd binary, and whether this attempt verifies the files
     (a retry after a failure does, a first attempt does not).
+    ``known_full_total`` is the newest build's full download size from the
+    build check: the runner uses it only for an install folder that has no
+    appmanifest, because an update transfers just the changed chunks.
     """
 
     generation: int
     install_dir: str
     steamcmd_path: str
     validate: bool
+    known_full_total: Optional[int] = None
 
 
 @dataclass(frozen=True)
 class ServerUpdateProgress:
-    """One progress record parsed from steamcmd's output."""
+    """One progress record, from steamcmd's output or the staged download."""
 
     generation: int
     phase: str
     percent: Optional[float]
     bytes_done: Optional[int]
     bytes_total: Optional[int]
+    elapsed_seconds: Optional[float] = None
 
 
 @dataclass(frozen=True)

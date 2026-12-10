@@ -18,10 +18,19 @@
 {%- else -%}{{ n }} B
 {%- endif -%}
 {%- endmacro -%}
+{%- macro human_duration(seconds) -%}
+{%- set total = (seconds | int) -%}
+{%- if total >= 3600 -%}{{ total // 3600 }}h {{ (total % 3600) // 60 }}m
+{%- elif total >= 60 -%}{{ total // 60 }}m {{ total % 60 }}s
+{%- else -%}{{ total }}s
+{%- endif -%}
+{%- endmacro -%}
 {%- macro update_progress_text(su) -%}
 {%- set progress = su.progress if su else none -%}
 {%- if progress and progress.phase == 'validating' -%}Verifying files…
-{%- elif progress and progress.percent is not none -%}Downloading {{ progress.percent }}% ({{ human_bytes(progress.bytesDone) }} / {{ human_bytes(progress.bytesTotal) }})
+{%- elif progress and progress.percent is not none -%}Downloading {{ progress.percent }}% ({{ human_bytes(progress.bytesDone) }} / {{ human_bytes(progress.bytesTotal) }}){% if progress.elapsedSeconds %} · {{ human_duration(progress.elapsedSeconds) }} elapsed{% endif %}
+{%- elif progress and progress.bytesDone -%}Downloading… {{ human_bytes(progress.bytesDone) }} so far{% if progress.elapsedSeconds %} · {{ human_duration(progress.elapsedSeconds) }} elapsed{% endif %}
+{%- elif progress and progress.elapsedSeconds -%}Downloading… {{ human_duration(progress.elapsedSeconds) }} elapsed
 {%- else -%}Downloading…
 {%- endif -%}
 {%- endmacro -%}
@@ -115,16 +124,18 @@
                 {% set update_running = su and su.running %}
                 {% set update_queued = su and su.queued %}
                 {% set update_offer = su and su.offerUpdate and not update_running and not update_queued %}
-                {% set update_show_progress = update_running and su.progress and su.progress.percent is not none %}
+                {% set update_progress = update_running and su.progress %}
+                {% set update_determinate = update_progress and su.progress.percent is not none %}
                 <div id="serverUpdateCard" class="update-card">
                     <div class="update-card-heading">{{ icon('download') }} PalServer build</div>
                     <p id="serverUpdateText" class="update-card-text">{{ server_update_text(su) }}</p>
                     <p id="serverUpdateError" class="update-card-error"{% if not (su and su.error and not update_running) %} style="display: none;"{% endif %}>{{ su.error if su and su.error else '' }}</p>
-                    <div id="updateProgress" class="update-progress" role="progressbar"
+                    <div id="updateProgress" class="update-progress{% if update_progress and not update_determinate %} indeterminate{% endif %}" role="progressbar"
                         aria-label="Update download progress" aria-valuemin="0" aria-valuemax="100"
-                        {% if not update_show_progress %}style="display: none;"{% endif %}>
+                        {% if update_determinate %}aria-valuenow="{{ su.progress.percent }}"{% endif %}
+                        {% if not update_progress %}style="display: none;"{% endif %}>
                         <div id="updateProgressFill" class="update-progress-fill"
-                            style="width: {{ su.progress.percent if update_show_progress else 0 }}%;"></div>
+                            {% if update_determinate %}style="width: {{ su.progress.percent }}%;"{% endif %}></div>
                     </div>
                     <p id="updateProgressText" class="update-progress-text"{% if not update_running %} style="display: none;"{% endif %}>{{ update_progress_text(su) }}</p>
                     <button id="updateServerBtn" class="btn update-btn" type="button"

@@ -28,12 +28,16 @@ from src.server_update import (
     check_server_update,
     fetch_build_via_steamcmd,
     fetch_latest_build,
+    install_has_manifest,
     parse_mirror_buildid,
+    parse_mirror_download_bytes,
     parse_steamcmd_progress,
     parse_steamcmd_transcript,
     read_installed_build,
+    resolve_download_total,
     resolve_update_install_dir,
     run_server_update,
+    staged_download_bytes,
     update_verdict,
 )
 
@@ -103,6 +107,45 @@ class TestMirrorBuildCheck:
 
     def test_a_network_failure_resolves_to_unknown(self):
         assert fetch_latest_build(get=_get(boom=True)) is None
+
+
+class TestMirrorDownloadTotal:
+    def test_each_platforms_own_depot_gives_the_fresh_install_size(self):
+        payload = _mirror_payload()
+        assert parse_mirror_download_bytes(payload, "windows") == 4672921664
+        assert parse_mirror_download_bytes(payload, "linux") == 4503130048
+
+    def test_another_apps_shared_depot_is_not_counted(self):
+        # Depot 1004 carries 24 MB but belongs to app 1007, not PalServer.
+        assert parse_mirror_download_bytes(_mirror_payload(), "windows") == 4672921664
+
+    @pytest.mark.parametrize(
+        "payload, platform",
+        [
+            (None, "windows"),
+            ({"data": {"2394010": {"depots": {}}}}, "windows"),
+            (_mirror_payload(), "macos"),
+        ],
+    )
+    def test_an_unknown_total_is_none_never_zero(self, payload, platform):
+        assert parse_mirror_download_bytes(payload, platform) is None
+
+    def test_the_check_carries_the_total_from_the_same_payload(self):
+        status = check_server_update("", get=_get(_mirror_payload()))
+        assert status.download_bytes == parse_mirror_download_bytes(_mirror_payload())
+
+    def test_the_steamcmd_fallback_carries_no_total(self):
+        with open(FIXTURES / "app_info.txt", encoding="utf-8") as handle:
+            transcript = handle.read()
+        run = lambda command, timeout: (0, transcript)  # noqa: E731
+        status = check_server_update(
+            "",
+            steamcmd_path=str(STEAMCMD_STANDIN),
+            get=_get(boom=True),
+            run=run,
+        )
+        assert status.latest_build == 12004871
+        assert status.download_bytes is None
 
 
 # ----------------------------------------------------------------------
@@ -347,6 +390,124 @@ class TestProgressParsing:
     )
     def test_everything_else_is_not_progress(self, line):
         assert parse_steamcmd_progress(line) is None
+
+
+# ----------------------------------------------------------------------
+# Progress from the staged download folder
+# ----------------------------------------------------------------------
+
+
+class TestStagedDownload:
+    def _run(self, tmp_path, monkeypatch, marker, **kwargs):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / marker).touch()
+        records = []
+        kwargs.setdefault("poll_interval", 0.02)
+        ok, error = run_server_update(
+            str(STEAMCMD_STANDIN),
+            str(tmp_path),
+            launcher=[sys.executable, str(STEAMCMD_STANDIN)],
+            progress=records.append,
+            **kwargs,
+        )
+        return ok, error, records
+
+    def test_staged_files_alone_yield_a_determinate_percentage(
+        self, tmp_path, monkeypatch
+    ):
+        # The stand-in prints no progress line at all: only the staged folder
+        # tells the monitor anything, which is what a real steamcmd looks like.
+        ok, error, records = self._run(
+            tmp_path, monkeypatch, "stage-update", download_total=1_000_000
+        )
+        assert ok is True
+        assert error is None
+        downloading = [record for record in records if record.phase == "downloading"]
+        assert downloading
+        percents = [record.percent for record in downloading]
+        assert all(percent is not None for percent in percents)
+        assert 0 < max(percents) < 100  # never claims the commit
+        assert all(record.bytes_total == 1_000_000 for record in downloading)
+        assert max(record.bytes_done for record in downloading) <= 300_000
+        assert all(record.elapsed_seconds is not None for record in downloading)
+
+    def test_without_a_total_the_staged_download_is_indeterminate(
+        self, tmp_path, monkeypatch
+    ):
+        ok, _error, records = self._run(tmp_path, monkeypatch, "stage-update")
+        assert ok is True
+        downloading = [record for record in records if record.phase == "downloading"]
+        assert downloading
+        assert all(record.percent is None for record in downloading)
+        assert all(record.bytes_total is None for record in downloading)
+        assert max(record.bytes_done for record in downloading) > 0
+        assert all(record.elapsed_seconds is not None for record in downloading)
+
+    def test_a_stalled_staged_download_keeps_reporting_and_stays_incomplete(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "stage-gate-update").touch()
+        records = []
+        done = threading.Event()
+
+        def runner():
+            run_server_update(
+                str(STEAMCMD_STANDIN),
+                str(tmp_path),
+                launcher=[sys.executable, str(STEAMCMD_STANDIN)],
+                progress=records.append,
+                download_total=1_000_000,
+                poll_interval=0.02,
+                heartbeat=0.05,
+            )
+            done.set()
+
+        thread = threading.Thread(target=runner, daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 10
+        while len(records) < 3 and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+        stalled = list(records)
+        assert len(stalled) >= 3, "a stalled download stopped reporting"
+        assert all(record.percent is not None for record in stalled)
+        assert all(record.percent < 100 for record in stalled)
+        assert all(record.bytes_done == 100_000 for record in stalled)
+
+        (tmp_path / "release").touch()
+        done.wait(timeout=10)
+        assert done.is_set(), "the stalled run did not finish after release"
+        assert not any(record.percent == 100 for record in records)
+
+    def test_the_staging_folder_is_measured_and_absence_is_not_zero(self, tmp_path):
+        missing = tmp_path / "steamapps" / "downloading" / "2394010"
+        assert staged_download_bytes(str(missing)) is None
+
+        nested = missing / "nested"
+        nested.mkdir(parents=True)
+        (nested / "chunk").write_bytes(b"x" * 1234)
+        (missing / "chunk").write_bytes(b"y" * 66)
+        assert staged_download_bytes(str(missing)) == 1300
+
+    def test_a_fresh_install_total_is_used_only_without_a_manifest(self, tmp_path):
+        install = tmp_path / "install"
+        install.mkdir()
+        assert resolve_download_total(str(install), known_full_total=10) == 10
+
+        (install / "steamapps").mkdir()
+        (install / "steamapps" / APP_MANIFEST_NAME).write_text(
+            '"buildid" "1"\n', encoding="utf-8"
+        )
+        assert install_has_manifest(str(install))
+        # An update into an existing install transfers only changed chunks,
+        # so the fresh-install size cannot be the total.
+        assert resolve_download_total(str(install), known_full_total=10) is None
+        # An explicit total still wins: that caller knows the transfer size.
+        assert (
+            resolve_download_total(str(install), download_total=7, known_full_total=10)
+            == 7
+        )
 
 
 # ----------------------------------------------------------------------

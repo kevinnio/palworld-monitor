@@ -288,6 +288,14 @@ button, input { font: inherit; }
     height: 100%; width: 0; border-radius: 999px; background: var(--accent);
     transition: width .3s ease;
 }
+/* No trustworthy total: a moving sliver says "working" without a number. */
+.update-progress.indeterminate .update-progress-fill {
+    width: 35%; animation: update-progress-indeterminate 1.4s ease-in-out infinite;
+}
+@keyframes update-progress-indeterminate {
+    0% { transform: translateX(-110%); }
+    100% { transform: translateX(320%); }
+}
 .update-progress-text { font: 600 12px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
 .update-btn { width: 100%; }
 

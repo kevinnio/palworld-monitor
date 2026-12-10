@@ -21,6 +21,45 @@
                         "oslist": "windows"
                     }
                 },
+                "2394011": {
+                    "config": {
+                        "osarch": "64",
+                        "oslist": "windows"
+                    },
+                    "manifests": {
+                        "public": {
+                            "download": "4672921664",
+                            "gid": "1836396121091905196",
+                            "size": "5748666401"
+                        }
+                    }
+                },
+                "2394012": {
+                    "config": {
+                        "osarch": "64",
+                        "oslist": "linux"
+                    },
+                    "manifests": {
+                        "public": {
+                            "download": "4503130048",
+                            "gid": "7031055933861146620",
+                            "size": "4820786528"
+                        }
+                    }
+                },
+                "1004": {
+                    "config": {
+                        "oslist": "windows"
+                    },
+                    "depotfromapp": "1007",
+                    "manifests": {
+                        "public": {
+                            "download": "24251776",
+                            "gid": "7604377918839582995",
+                            "size": "67863136"
+                        }
+                    }
+                },
                 "branches": {
                     "public": {
                         "buildid": "12004871",

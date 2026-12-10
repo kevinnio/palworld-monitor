@@ -373,6 +373,7 @@ class LifecycleRuntime:
                     record.percent,
                     record.bytes_done,
                     record.bytes_total,
+                    record.elapsed_seconds,
                 )
             )
 
@@ -390,6 +391,7 @@ class LifecycleRuntime:
                 validate=request.validate,
                 progress=report,
                 on_process=register,
+                known_full_total=request.known_full_total,
             )
         except Exception:
             logging.exception("Server update failed")

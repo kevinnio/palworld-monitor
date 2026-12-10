@@ -10,6 +10,7 @@ request pipeline.
 import json
 import queue
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -41,10 +42,16 @@ from test.support import (
 )
 
 STANDIN = str(Path(__file__).parent.parent / "fixtures" / "steamcmd" / "steamcmd.py")
+# The staged-bytes tests need a total the stand-in never prints; a caller that
+# knows the transfer size supplies one, exactly as the mirror's fresh-install
+# size does for an empty install folder.
+STANDIN_TOTAL = 1_000_000
 
 
 def standin(steamcmd_path, install_dir, **kwargs):
     """``run_server_update`` with the stand-in launched by ``sys.executable``."""
+    kwargs.setdefault("download_total", STANDIN_TOTAL)
+    kwargs.setdefault("poll_interval", 0.02)
     return run_server_update(
         steamcmd_path,
         install_dir,
@@ -58,6 +65,9 @@ def update_env(settings, tmp_path, monkeypatch):
     """A real supervisor + runtime with the stand-in as the update runner."""
     monkeypatch.chdir(tmp_path)
     settings.palserver.pollingRate = 0.05
+    # A real install folder under the test's own directory: the steamcmd
+    # stand-in stages files under it, so every test owns its download.
+    settings.palserver.exePath = str(tmp_path / "PalServer.exe")
     settings.autoStop.enabled = False
     settings.serverUpdate.enabled = True
     settings.serverUpdate.steamcmdPath = STANDIN
@@ -205,6 +215,39 @@ class TestApplyingAnUpdate:
         wait_until(lambda: _update_info(supervisor)["error"] is None)
         assert client.save_calls == 1  # attempted while the server was up
         assert (tmp_path / "argv").exists()  # the download ran anyway
+
+
+class TestClosingMidDownload:
+    def test_close_ends_a_stalled_download_and_stops_the_poller(
+        self, update_env, tmp_path
+    ):
+        runtime, supervisor, _client, _pm, _cwd = update_env
+        (tmp_path / "stage-gate-update").touch()
+
+        command = ServerUpdateCommand()
+        assert runtime.submit_command(command) is True
+        wait_until(
+            lambda: (
+                (_update_info(supervisor)["progress"] or {}).get("bytesDone") == 100_000
+            ),
+            message="the staged download never reported",
+        )
+
+        started = time.monotonic()
+        runtime.close()
+        assert time.monotonic() - started < 10, "close() waited out the download"
+        assert not any(
+            thread.name == "palworld-process" and thread.is_alive()
+            for thread in threading.enumerate()
+        )
+
+        # The stand-in writes its second chunk only after the gate opens. It
+        # never does, so the process was killed rather than left running and
+        # the staged-byte poller stopped with it.
+        (tmp_path / "release").touch()
+        time.sleep(0.5)
+        staged = tmp_path / "steamapps" / "downloading" / "2394010"
+        assert len(list(staged.glob("chunk_*.bin"))) == 1
 
 
 class TestTheUpdateQueue:
@@ -493,12 +536,20 @@ class TestDashboardSurface:
 
 
 class TestProgressOverSse:
+    @pytest.mark.parametrize(
+        "marker, expected_percent",
+        [
+            ("gate-update", 12.3),  # steamcmd printed a progress line
+            ("stage-gate-update", 10.0),  # only the staged folder has data
+        ],
+    )
     def test_a_stalled_download_reaches_the_stream_and_finishes_after_release(
-        self, settings, tmp_path, monkeypatch
+        self, settings, tmp_path, monkeypatch, marker, expected_percent
     ):
         monkeypatch.chdir(tmp_path)
-        (tmp_path / "gate-update").touch()
+        (tmp_path / marker).touch()
         settings.palserver.pollingRate = 0.05
+        settings.palserver.exePath = str(tmp_path / "PalServer.exe")
         settings.autoStop.enabled = False
         settings.serverUpdate.steamcmdPath = STANDIN
 
@@ -555,7 +606,9 @@ class TestProgressOverSse:
                     progress_event = info
             assert progress_event is not None, "no progress event reached the stream"
             assert progress_event["progress"]["phase"] == "downloading"
-            assert progress_event["progress"]["percent"] == pytest.approx(12.3)
+            assert progress_event["progress"]["percent"] == pytest.approx(
+                expected_percent
+            )
 
             (tmp_path / "release").touch()
             wait_until(

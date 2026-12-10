@@ -80,10 +80,16 @@ function serverUpdateText(info) {
 function serverUpdateProgressText(progress) {
     if (!progress) return 'Downloading…';
     if (progress.phase === 'validating') return 'Verifying files…';
+    const elapsed = Number.isFinite(progress.elapsedSeconds)
+        ? ` · ${formatDuration(Math.round(progress.elapsedSeconds))} elapsed`
+        : '';
     if (Number.isFinite(progress.percent)) {
-        return `Downloading ${progress.percent}% (${formatBytes(progress.bytesDone)} / ${formatBytes(progress.bytesTotal)})`;
+        return `Downloading ${progress.percent}% (${formatBytes(progress.bytesDone)} / ${formatBytes(progress.bytesTotal)})${elapsed}`;
     }
-    return 'Downloading…';
+    const soFar = Number.isFinite(progress.bytesDone)
+        ? `${formatBytes(progress.bytesDone)} so far`
+        : '';
+    return soFar ? `Downloading… ${soFar}${elapsed}` : `Downloading…${elapsed}`;
 }
 
 function renderServerUpdate(info) {
@@ -98,10 +104,23 @@ function renderServerUpdate(info) {
     setVisible('serverUpdateError', Boolean(errorMessage));
     if (errorMessage) byId('serverUpdateError').textContent = errorMessage;
 
-    const showBar = Boolean(progress && Number.isFinite(progress.percent));
-    setVisible('updateProgress', showBar);
-    if (showBar) {
-        byId('updateProgressFill').style.width = `${Math.max(0, Math.min(100, progress.percent))}%`;
+    // A percent is shown only when a trustworthy total is known. Without one
+    // the bar stays indeterminate and the text carries bytes so far and
+    // elapsed time, so a real download reads as alive instead of pretending
+    // to be a number the host cannot see.
+    const determinate = Boolean(progress && Number.isFinite(progress.percent));
+    setVisible('updateProgress', Boolean(progress));
+    const track = byId('updateProgress');
+    if (track) {
+        track.classList.toggle('indeterminate', Boolean(progress) && !determinate);
+        if (determinate) track.setAttribute('aria-valuenow', String(progress.percent));
+        else track.removeAttribute('aria-valuenow');
+    }
+    const fill = byId('updateProgressFill');
+    if (fill) {
+        fill.style.width = determinate
+            ? `${Math.max(0, Math.min(100, progress.percent))}%`
+            : '';
     }
     setVisible('updateProgressText', running);
     if (running) byId('updateProgressText').textContent = serverUpdateProgressText(progress);
