@@ -125,7 +125,7 @@ def startup(settings, tmp_path, monkeypatch):
     monkeypatch.setattr(main_module, "WebServer", fakes.web_server_cls)
     monkeypatch.setattr(main_module, "AutoStartManager", RecordingAutoStart)
     monkeypatch.setattr(main_module, "print_web_link", lambda port: None)
-    monkeypatch.setattr(main_module, "start_update_check", fakes.update_check)
+    monkeypatch.setattr(main_module, "run_update_check", fakes.update_check)
     printed = []
     monkeypatch.setattr(
         "builtins.print", lambda *a, **k: printed.append(" ".join(map(str, a)))
@@ -223,18 +223,20 @@ class TestSettingsMessages:
 
 
 class TestUpdateCheckFlag:
-    def test_enabled_calls_the_check_once(self, startup, settings):
-        """updateCheck.enabled: true — one release check, off the startup path."""
+    def test_enabled_registers_the_check_once(self, startup, settings):
+        """updateCheck.enabled: true — one release check on the aux worker."""
         settings.updateCheck.enabled = True
 
         main_module.main()
 
-        startup.update_check.assert_called_once()
+        startup.controller.set_startup_update_check.assert_called_once_with(
+            startup.update_check
+        )
 
-    def test_disabled_never_calls_the_check(self, startup, settings):
+    def test_disabled_never_registers_the_check(self, startup, settings):
         """updateCheck.enabled: false — no release check at boot."""
         settings.updateCheck.enabled = False
 
         main_module.main()
 
-        startup.update_check.assert_not_called()
+        startup.controller.set_startup_update_check.assert_not_called()

@@ -172,8 +172,9 @@ class FakeClient:
         return self.save_confirmed
 
 
-# The threads LifecycleRuntime starts on every host; the telemetry worker is a
-# separate, optional thread and is not part of this set.
+# The threads LifecycleRuntime starts on every host; ``palworld-aux`` is one
+# optional thread for all slow background work (telemetry, update checks) and
+# is not part of this set.
 CONTROLLER_THREAD_NAMES = {
     "palworld-lifecycle",
     "palworld-detection",

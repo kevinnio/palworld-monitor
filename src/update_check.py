@@ -123,12 +123,12 @@ def check_for_update(
     return UpdateNotice(current=current, latest=latest, url=url)
 
 
-def _run_check():
+def run_update_check():
     """Resolve the repo and log a notice when a newer release is available."""
     try:
         notice = check_for_update(repo=get_release_repo())
     except Exception:
-        return  # the check itself catches; never let this thread raise
+        return  # the check itself catches; never let the caller raise
     if notice is None:
         return
     logger.info(
@@ -139,11 +139,16 @@ def _run_check():
     )
 
 
+# The old private name, kept for callers that imported it.
+_run_check = run_update_check
+
+
 def start_update_check():
     """Run the release check on a daemon thread, off the startup path.
 
-    Returns the thread so a caller (tests, graceful shutdown) can join it.
+    The app itself schedules :func:`run_update_check` on the lifecycle aux
+    worker; this standalone thread remains for tests and direct callers.
     """
-    thread = threading.Thread(target=_run_check, name="update-check", daemon=True)
+    thread = threading.Thread(target=run_update_check, name="update-check", daemon=True)
     thread.start()
     return thread
