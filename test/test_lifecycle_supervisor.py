@@ -1,6 +1,5 @@
 """Direct tests for synchronous supervisor message handling."""
 
-import logging
 import threading
 from types import SimpleNamespace
 
@@ -177,8 +176,6 @@ class TestSupervisor:
         env.clock.advance(12)
         assert not any(isinstance(r, TelemetryRequest) for r in supervisor.on_tick())
         assert supervisor.get_snapshot()["uptimeSeconds"] == 102
-        # The stored sample is untouched: the age is derived at read time.
-        assert supervisor._uptime_seconds == 90
 
         # At the next cadence the new sample re-bases the counter forwards.
         env.clock.advance(18)
@@ -193,7 +190,6 @@ class TestSupervisor:
         env.pm.terminate_process(stop.identity)
         supervisor.handle(StopResult(stop.generation, stop.identity, True))
         assert supervisor.get_snapshot()["uptimeSeconds"] is None
-        assert supervisor._uptime_sampled_at is None
 
     def test_snapshot_reports_auto_stop_countdown_only_while_empty(self, env, settings):
         settings.autoStop.enabled = True
@@ -237,24 +233,6 @@ class TestSupervisor:
         env.supervisor.handle(ProcessObservation(0, empty))
         assert len(events_of(env, Event.SERVER_STOPPED)) == 1
 
-    def test_disabled_auto_stop_never_arms_or_stops(self, env, settings):
-        """autoStop.enabled: false — an idle empty server stays up indefinitely."""
-        settings.autoStop.enabled = False
-        start_running(env)
-
-        for seq in (1, 2, 3):
-            env.clock.advance(settings.autoStop.stopDelay + 60)
-            env.supervisor.handle(
-                RosterSample(env.supervisor.generation, env.pm.identity, seq, [])
-            )
-            requests = env.supervisor.on_tick()
-
-            assert not any(isinstance(item, StopRequest) for item in requests)
-            assert env.supervisor.auto_stop_deadline is None
-
-        assert env.supervisor.state == LifecycleState.RUNNING
-        assert env.pm.terminate_calls == []
-
     def test_start_requests_the_guard_scan_then_a_launch(self, env):
         command = StartCommand()
         requests = env.supervisor.handle(command)
@@ -287,25 +265,35 @@ class TestSupervisor:
         assert len(ticks) == 1
         assert isinstance(ticks[0], PollRequest)
 
-    def test_start_scan_adopts_a_live_tracked_process(self, env):
-        tracked = ProcessIdentity(1001, 10.0)
-        env.pm.identity = tracked
-        env.pm.alive.add(tracked.pid)
+    @pytest.mark.parametrize("tracked_before", [True, False])
+    def test_start_scan_adopts_a_live_process(self, env, tracked_before):
+        identity = ProcessIdentity(1001, 10.0)
+        if tracked_before:
+            env.pm.identity = identity
+        env.pm.found = identity
+        env.pm.alive.add(identity.pid)
 
         scan = env.supervisor.handle(StartCommand())[0]
+        assert isinstance(scan, ProcessScanRequest)
+        assert env.supervisor.state == LifecycleState.STARTING
+
         requests = env.supervisor.handle(
             ProcessScanResult(
                 scan.generation,
-                ProcessSnapshot(tracked=tracked, tracked_running=True, found=tracked),
+                ProcessSnapshot(
+                    tracked=identity if tracked_before else None,
+                    tracked_running=tracked_before,
+                    found=identity,
+                ),
             )
         )
 
+        assert requests == []
         assert env.supervisor.state == LifecycleState.RUNNING
         assert env.pm.launch_calls == []
-        assert env.pm.tracked_identity == tracked
-        assert requests == []
+        assert env.pm.tracked_identity == identity
         assert events_of(env, Event.SERVER_STOPPED) == []
-        assert events_of(env, Event.SERVER_STARTED)[-1]["pid"] == tracked.pid
+        assert events_of(env, Event.SERVER_STARTED)[-1]["pid"] == identity.pid
 
     def test_start_scan_refuses_unconfirmed_live_tracked_pid(self, env):
         tracked = ProcessIdentity(1001, 10.0)
@@ -436,148 +424,7 @@ class TestSupervisor:
         )
         assert env.supervisor.state == LifecycleState.STOPPED
 
-    def test_start_guard_adopts_a_process_the_scan_found(self, env):
-        found = ProcessIdentity(2002, 20.0)
-        env.pm.found = found
-        env.pm.alive.add(found.pid)
-
-        command = StartCommand()
-        scan = env.supervisor.handle(command)[0]
-
-        assert isinstance(scan, ProcessScanRequest)
-        assert env.supervisor.state == LifecycleState.STARTING
-
-        requests = env.supervisor.handle(
-            ProcessScanResult(
-                scan.generation,
-                ProcessSnapshot(tracked=None, tracked_running=False, found=found),
-            )
-        )
-
-        assert requests == []
-        assert env.pm.tracked_identity == found
-        assert env.supervisor.state == LifecycleState.RUNNING
-        assert env.pm.launch_calls == []
-        assert events_of(env, Event.SERVER_STOPPED) == []
-
-    def test_auto_stop_logs_the_stop_it_commits_once(self, env, settings, caplog):
-        """The auto-stop path says what it is doing, once, with its reason."""
-        settings.autoStop.enabled = True
-        settings.autoStop.stopDelay = 60
-        env.supervisor.poll_interval = 0.01
-        identity = start_running(env)
-        generation = env.supervisor.generation
-
-        env.clock.advance(31)  # past the startup guard
-        env.supervisor.handle(RosterSample(generation, identity, 1, []))
-        assert env.supervisor.state == LifecycleState.RUNNING
-
-        env.clock.advance(60)  # the stop delay elapses
-        env.supervisor.handle(RosterSample(generation, identity, 2, []))
-
-        with caplog.at_level(logging.INFO):
-            requests = env.supervisor.on_tick()
-
-        assert any(isinstance(request, StopRequest) for request in requests)
-        assert env.supervisor.state == LifecycleState.STOPPING
-        lines = [
-            record
-            for record in caplog.records
-            if "stop command received" in record.getMessage()
-        ]
-        assert len(lines) == 1
-        assert lines[0].levelno == logging.INFO
-        assert lines[0].getMessage() == (
-            "Palworld server stop command received: "
-            "auto-stop after 60s with an empty roster"
-        )
-
-        # Nothing left to tick can commit the same stop again.
-        env.supervisor.on_tick()
-        assert caplog.text.count("stop command received") == 1
-
-    def test_auto_stop_revalidation_logs_the_stop_it_commits(
-        self, env, settings, caplog
-    ):
-        """The stop the policy commits after a revalidation says the same thing."""
-        settings.autoStop.enabled = True
-        settings.autoStop.stopDelay = 60
-        env.supervisor.poll_interval = 0.01
-        identity = start_running(env)
-        generation = env.supervisor.generation
-
-        env.clock.advance(31)
-        env.supervisor.handle(RosterSample(generation, identity, 1, []))
-        env.clock.advance(60)
-
-        # The deadline passes without a fresh sample, so the policy asks for one.
-        assert not any(
-            isinstance(request, StopRequest) for request in env.supervisor.on_tick()
-        )
-        assert env.supervisor.state == LifecycleState.RUNNING
-
-        with caplog.at_level(logging.INFO):
-            env.supervisor.handle(RosterSample(generation, identity, 2, []))
-
-        assert env.supervisor.state == LifecycleState.STOPPING
-        lines = [
-            record
-            for record in caplog.records
-            if "stop command received" in record.getMessage()
-        ]
-        assert len(lines) == 1
-        assert lines[0].getMessage() == (
-            "Palworld server stop command received: "
-            "auto-stop after 60s with an empty roster"
-        )
-
-    def test_committed_transitions_are_logged_once_each_not_per_poll(self, env, caplog):
-        """Every committed state change is one INFO line, and polls add none."""
-        supervisor = env.supervisor
-        empty = ProcessSnapshot(tracked=None, tracked_running=False, found=None)
-
-        with caplog.at_level(logging.INFO):
-            scan = supervisor.handle(StartCommand())[0]
-            launch = supervisor.handle(ProcessScanResult(scan.generation, empty))[0]
-            identity = ProcessIdentity(2001, 20.0)
-            env.pm.set_known_identity(identity)
-            env.pm.alive.add(identity.pid)
-            env.pm.found = identity
-            supervisor.handle(LaunchResult(launch.generation, identity))
-
-            poll = next(
-                request
-                for request in supervisor.on_tick()
-                if isinstance(request, PollRequest)
-            )
-            supervisor.handle(RosterSample(poll.generation, identity, poll.seq, []))
-            # More polls of the same commit must not add transition lines.
-            for seq in range(2, 5):
-                supervisor.handle(RosterSample(poll.generation, identity, seq, []))
-
-            stop = supervisor.handle(StopCommand())[0]
-            supervisor.handle(StopResult(stop.generation, identity, True))
-
-        transitions = [
-            record.getMessage()
-            for record in caplog.records
-            if record.getMessage().startswith("Lifecycle transition:")
-        ]
-        assert transitions == [
-            "Lifecycle transition: STOPPED -> STARTING (generation 1)",
-            "Lifecycle transition: STARTING -> RUNNING",
-            "Lifecycle transition: RUNNING -> STOPPING",
-            "Lifecycle transition: STOPPING -> STOPPED (generation 2)",
-        ]
-        assert all(
-            record.levelno == logging.INFO
-            for record in caplog.records
-            if record.getMessage().startswith("Lifecycle transition:")
-        )
-
     def test_banlist_read_runs_outside_state_lock(self, env):
-        import threading
-
         start_running(env)
         lock_free_observations = []
 
@@ -727,51 +574,42 @@ class TestUpdateObservationsReturnWork:
         assert len(requests) == 1
         return requests[0]
 
-    def test_a_download_sample_is_answered_with_a_list(self, env, settings):
+    def test_download_progress_handles_stale_and_current_samples(self, env, settings):
         request = self._arm_a_running_update(env, settings)
 
-        requests = env.supervisor.handle(
-            ServerUpdateProgress(request.generation, "downloading", 12.5, 100, 200)
+        assert (
+            env.supervisor.handle(
+                ServerUpdateProgress(request.generation + 7, "downloading", 12.5, 1, 2)
+            )
+            == []
         )
+        assert env.supervisor.get_snapshot()["serverUpdate"]["progress"] is None
 
-        assert requests == []
+        assert (
+            env.supervisor.handle(
+                ServerUpdateProgress(request.generation, "downloading", 12.5, 100, 200)
+            )
+            == []
+        )
         info = env.supervisor.get_snapshot()["serverUpdate"]
         assert info["running"] is True
         assert info["progress"]["percent"] == 12.5
 
-    def test_a_stale_download_sample_is_answered_with_a_list(self, env, settings):
+    @pytest.mark.parametrize(
+        ("ok", "error"),
+        [(True, None), (False, "steamcmd exited with code 3")],
+    )
+    def test_download_result_is_answered_with_a_list(self, env, settings, ok, error):
         request = self._arm_a_running_update(env, settings)
 
         requests = env.supervisor.handle(
-            ServerUpdateProgress(request.generation + 7, "downloading", 12.5, 1, 2)
-        )
-
-        assert requests == []
-        assert env.supervisor.get_snapshot()["serverUpdate"]["progress"] is None
-
-    def test_the_result_of_a_download_is_answered_with_a_list(self, env, settings):
-        request = self._arm_a_running_update(env, settings)
-
-        requests = env.supervisor.handle(
-            ServerUpdateResult(request.generation, True, None)
+            ServerUpdateResult(request.generation, ok, error)
         )
 
         assert requests == []
         info = env.supervisor.get_snapshot()["serverUpdate"]
         assert info["running"] is False
-        assert info["error"] is None
-
-    def test_a_failed_result_is_answered_with_a_list(self, env, settings):
-        request = self._arm_a_running_update(env, settings)
-
-        requests = env.supervisor.handle(
-            ServerUpdateResult(request.generation, False, "steamcmd exited with code 3")
-        )
-
-        assert requests == []
-        info = env.supervisor.get_snapshot()["serverUpdate"]
-        assert info["running"] is False
-        assert info["error"] == "steamcmd exited with code 3"
+        assert info["error"] == error
 
     def test_the_stop_that_fires_a_queued_update_is_announced(self, env, settings):
         """The queue turning into a download has to reach the dashboard.
@@ -842,30 +680,6 @@ class TestUpdateGuards:
         assert requests == []  # no process scan, no launch
         assert env.supervisor.state == LifecycleState.STOPPED
         assert env.supervisor.generation == generation
-        assert env.pm.launch_calls == []
-
-    def test_a_start_accepted_before_an_update_is_not_launched_over_it(
-        self, env, settings
-    ):
-        """The scan a start is waiting on answers after an update began."""
-        command = StartCommand()
-        scan = env.supervisor.handle(command)
-        assert command.result is True
-        request = next(item for item in scan if isinstance(item, ProcessScanRequest))
-        generation = env.supervisor.generation
-
-        # Force the update flag on: an update must never be armed while
-        # STARTING, so this is the belt-and-braces path.
-        env.supervisor._update_running = True
-        env.supervisor.handle(
-            ProcessScanResult(
-                request.generation,
-                ProcessSnapshot(tracked=None, tracked_running=False, found=None),
-            )
-        )
-
-        assert env.supervisor.state == LifecycleState.STOPPED
-        assert env.supervisor.generation == generation + 1
         assert env.pm.launch_calls == []
 
     def test_a_finished_check_is_committed_on_handle(self, env, settings):

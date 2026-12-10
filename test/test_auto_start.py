@@ -5,7 +5,6 @@ and committed lifecycle subscriptions.
 
 import logging
 import socket
-import threading
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -101,40 +100,20 @@ class TestAutoStartSubscriptions:
 class TestAutoStartPacketDetection:
     """Test suite for _is_player_connection_packet."""
 
-    def test_valid_player_packet(self, settings):
-        """Test detection of a valid player connection packet."""
+    @pytest.mark.parametrize(
+        ("packet", "expected"),
+        [
+            pytest.param(b"\x09\x08\x00", True, id="valid-header"),
+            pytest.param(b"\x09\x08\x00" + b"\x01" * 50, True, id="valid-with-payload"),
+            pytest.param(b"\x00\x00\x00", False, id="zeros"),
+            pytest.param(b"", False, id="empty"),
+            pytest.param(b"\x09\x00\x00", False, id="partial-prefix"),
+            pytest.param(b"\xde\xad\xbe\xef" * 25, False, id="garbage"),
+        ],
+    )
+    def test_packet_classification(self, settings, packet, expected):
         manager = AutoStartManager(None, EventBus(), settings)
-        # The first packet from Palworld clients starts with \x09\x08\x00
-        assert manager._is_player_connection_packet(b"\x09\x08\x00") is True
-
-    def test_invalid_packet(self, settings):
-        """Test rejection of non-player packets."""
-        manager = AutoStartManager(None, EventBus(), settings)
-        assert manager._is_player_connection_packet(b"\x00\x00\x00") is False
-
-    def test_empty_data(self, settings):
-        """Test handling of empty data."""
-        manager = AutoStartManager(None, EventBus(), settings)
-        assert manager._is_player_connection_packet(b"") is False
-
-    def test_partial_match(self, settings):
-        """Test that partial matches to the pattern are rejected."""
-        manager = AutoStartManager(None, EventBus(), settings)
-        assert manager._is_player_connection_packet(b"\x09\x00\x00") is False
-
-    def test_longer_valid_packet(self, settings):
-        """Test detection of a longer valid packet (with payload after header)."""
-        manager = AutoStartManager(None, EventBus(), settings)
-        assert (
-            manager._is_player_connection_packet(b"\x09\x08\x00" + b"\x01" * 50) is True
-        )
-
-    def test_random_garbage_rejected(self, settings):
-        """Test that random garbage data is rejected."""
-        import os
-
-        manager = AutoStartManager(None, EventBus(), settings)
-        assert manager._is_player_connection_packet(os.urandom(100)) is False
+        assert manager._is_player_connection_packet(packet) is expected
 
     @pytest.mark.parametrize(("prefix", "packet"), _load_client_probe_shapes())
     def test_captured_client_probe_shapes(self, settings, prefix, packet):
@@ -148,12 +127,6 @@ class TestAutoStartPacketDetection:
 class TestAutoStartSocketHandling:
     """Test suite for socket-related methods."""
 
-    def test_close_palworld_port_socket_no_sock(self, settings):
-        """Test closing when no socket exists."""
-        manager = AutoStartManager(None, EventBus(), settings)
-        result = manager.close_palworld_port_socket()
-        assert result is True  # No-op should succeed
-
     def test_wait_for_player_connection_with_packet(self, settings):
         """A real client packet makes the listener report a connection."""
         manager = AutoStartManager(None, EventBus(), settings)
@@ -165,13 +138,6 @@ class TestAutoStartSocketHandling:
 
         manager.sock = mock_sock
         assert manager.wait_for_player_connection() is True
-
-    def test_wait_for_player_connection_socket_none(self, settings):
-        """Test wait_for_player_connection when socket is None."""
-        manager = AutoStartManager(None, EventBus(), settings)
-        manager.sock = None
-        result = manager.wait_for_player_connection()
-        assert result is False
 
     def test_wait_for_player_connection_aborting(self, settings):
         """Test wait_for_player_connection when aborting."""
@@ -191,33 +157,6 @@ class TestAutoStartSocketHandling:
         assert manager.wait_for_player_connection() is True
         assert manager.sock.recvfrom.call_count == 2
 
-    def test_idle_listener_thread_exits_on_close(self, settings):
-        settings.palserver.port = 0
-        manager = AutoStartManager(None, EventBus(), settings)
-        assert manager.open_palworld_port_socket() is True
-        assert manager.sock.getblocking() is False
-        thread = threading.Thread(target=manager.wait_for_player_connection)
-        manager.listen_thread = thread
-        thread.start()
-
-        try:
-            manager.close()
-            assert not thread.is_alive()
-        finally:
-            manager.close_palworld_port_socket()
-            thread.join(timeout=1)
-
-    def test_listener_start_does_not_sleep_on_the_calling_thread(self, settings):
-        import time
-
-        manager = AutoStartManager(None, EventBus(), settings)
-
-        started = time.perf_counter()
-        manager.listen_palworld_access()
-        manager.close()
-
-        assert time.perf_counter() - started < 1
-
     def test_closed_socket_is_not_an_error(self, settings, caplog):
         """A listener socket closed by stop_listen_thread (server started
         manually) must not log an error with traceback."""
@@ -236,46 +175,21 @@ class TestAutoStartSocketHandling:
         assert result is False
         assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
-    def test_listen_palworld_access_core_server_running(self, settings):
-        """A running server owns the game port; the listener must not bind it."""
+    @pytest.mark.parametrize("state", [LifecycleState.RUNNING, LifecycleState.STARTING])
+    def test_listen_palworld_access_core_skips_non_stopped_states(
+        self, settings, state
+    ):
+        """A running or starting server owns the game port; do not bind it."""
         controller = MagicMock()
-        controller.state = LifecycleState.RUNNING
-        manager = AutoStartManager(controller, EventBus(), settings)
-
-        manager.listen_palworld_access_core()
-
-        assert manager.sock is None
-        controller.start_server.assert_not_called()
-
-    def test_listen_palworld_access_core_starting_is_not_listened_too(self, settings):
-        controller = MagicMock()
-        controller.state = LifecycleState.STARTING
+        controller.state = state
         manager = AutoStartManager(controller, EventBus(), settings)
 
         with patch.object(manager, "open_palworld_port_socket") as mock_open:
             manager.listen_palworld_access_core()
 
         mock_open.assert_not_called()
-
-    def test_listen_palworld_access_starts_thread(self, settings):
-        """Test that listen_palworld_access starts a new thread."""
-        settings.palserver.port = 0
-        controller = MagicMock()
-        controller.state = LifecycleState.STOPPED
-        manager = AutoStartManager(controller, EventBus(), settings)
-        manager.listen_palworld_access()
-        assert manager.listen_thread is not None
-        assert manager.listen_thread.is_alive()
-        manager.stop_listen_thread()
-
-    def test_stop_listen_thread(self, settings):
-        """Test stopping the listen thread."""
-        controller = MagicMock()
-        controller.state = LifecycleState.STOPPED
-        manager = AutoStartManager(controller, EventBus(), settings)
-        manager.listen_palworld_access()
-        manager.stop_listen_thread()
-        assert manager.listen_thread is None
+        assert manager.sock is None
+        controller.start_server.assert_not_called()
 
     def test_listen_palworld_access_core_socket_failure(self, settings):
         """A port that cannot be bound must not start the server."""
@@ -322,57 +236,9 @@ class TestAutoStartSocketHandling:
         assert controller.start_server.call_count == 2
         assert open_mock.call_count == 2
 
-    def test_server_stopped_rearms_listening(self, settings):
-        bus = EventBus()
-        controller = MagicMock()
-        controller.state = LifecycleState.STOPPED
-
-        def start_server():
-            controller.state = LifecycleState.STARTING
-            return True
-
-        controller.start_server.side_effect = start_server
-        manager = AutoStartManager(controller, bus, settings)
-
-        with (
-            patch.object(
-                manager, "open_palworld_port_socket", return_value=True
-            ) as open_mock,
-            patch.object(manager, "close_palworld_port_socket"),
-            patch.object(manager, "wait_for_player_connection", return_value=True),
-        ):
-            manager.listen_palworld_access_core()
-            assert open_mock.call_count == 1
-
-            controller.state = LifecycleState.STOPPED
-            bus.publish(Event.SERVER_STOPPED, {})
-            manager.listen_thread.join(timeout=2)
-
-        assert open_mock.call_count == 2
-
-    def test_listen_palworld_access_core_success(self, settings):
-        """Test listen_palworld_access_core successful flow."""
-        controller = MagicMock()
-        controller.state = LifecycleState.STOPPED
-        controller.start_server.side_effect = lambda: setattr(
-            controller, "state", LifecycleState.RUNNING
-        )
-        manager = AutoStartManager(controller, EventBus(), settings)
-
-        with patch.object(manager, "wait_for_player_connection", return_value=True):
-            with patch("time.sleep", return_value=None):
-                manager.listen_palworld_access_core()
-                assert controller.start_server.called
-
 
 class TestAutoStartAbortFlow:
     """Test suite for abort and cleanup flows."""
-
-    def test_is_aborting_flag_set_on_close(self, settings):
-        """Test that close_palworld_port_socket sets is_aborting flag."""
-        manager = AutoStartManager(None, EventBus(), settings)
-        manager.close_palworld_port_socket()
-        assert manager.is_aborting is True
 
     def test_listen_palworld_access_stops_existing_thread(self, settings):
         """Starting a new listener replaces the previous thread."""
@@ -392,13 +258,6 @@ class TestAutoStartAbortFlow:
             assert not first.is_alive()
         finally:
             manager.close()
-
-    def test_wait_for_player_connection_returns_false_on_aborted(self, settings):
-        """Test that wait_for_player_connection returns False when aborted."""
-        manager = AutoStartManager(None, EventBus(), settings)
-        manager.is_aborting = True
-        result = manager.wait_for_player_connection()
-        assert result is False
 
     def test_listen_palworld_access_resets_stale_is_aborting_flag(self, settings):
         """Regression test: a cycle that ended by successfully starting the

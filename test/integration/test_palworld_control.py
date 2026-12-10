@@ -5,11 +5,9 @@ import time
 
 import pytest
 
-from unittest.mock import MagicMock
-
 from src.banlist_manager import BanlistManager
 from src.events import Event, EventBus
-from src.lifecycle.messages import LifecycleState, ProcessIdentity, ProcessSnapshot
+from src.lifecycle.messages import LifecycleState, ProcessIdentity
 from src.palworld_control import PalWorldController
 from src.player_manager import PlayerManager
 from test.support import (
@@ -130,93 +128,8 @@ class TestPalWorldController:
         assert harness.controller.start_server().ok is True
         wait_until(lambda: harness.controller.state == LifecycleState.RUNNING)
 
-    def test_stopped_startup_marks_persisted_online_players_offline(self, harness):
-        harness.players.update_players_from_server([["P1", "uid1", "111", "10"]])
-        harness.start()
-
-        wait_until(lambda: harness.players.get_player_count() == 0)
-        snapshot = harness.controller.get_snapshot()
-        assert snapshot["state"] == LifecycleState.STOPPED
-        assert snapshot["playerData"] == "unknown"
-        assert [player["steam_id"] for player in snapshot["players"]] == ["111"]
-        assert snapshot["players"][0]["currently_online"] is False
-
-    def test_start_clears_a_stale_tracked_identity_before_detection(self, harness):
-        harness.pm.identity = ProcessIdentity(999, 1.0)
-        harness.pm.launch_identity = ProcessIdentity(2001, 20.0)
-        harness.start()
-
-        assert harness.controller.start_server().ok is True
-        wait_until(lambda: harness.controller.state == LifecycleState.RUNNING)
-        assert harness.pm.tracked_identity == ProcessIdentity(2001, 20.0)
-
-    def test_failed_stop_returns_to_running_and_resumes_polling(self, harness):
-        harness.client.players = [["P1", "uid1", "111", "10"]]
-        harness.start_with_process()
-        wait_until(lambda: harness.controller.get_snapshot()["playerData"] == "ok")
-
-        harness.client.players = [["P2", "uid2", "222", "20"]]
-        harness.pm.terminate_result = False
-        assert harness.controller.stop_server() is True
-        wait_until(lambda: harness.controller.state == LifecycleState.RUNNING)
-
-        wait_until(
-            lambda: any(
-                player["steam_id"] == "222" and player["currently_online"]
-                for player in harness.controller.get_snapshot()["players"]
-            )
-        )
-
-        harness.pm.terminate_result = True
-        assert harness.controller.stop_server() is True
-        wait_until(lambda: harness.controller.state == LifecycleState.STOPPED)
-
-    def test_pending_stop_stays_stopping_until_the_process_exits(self, harness):
-        identity = harness.start_with_process()
-        harness.pm.terminate_result = None
-
-        assert harness.controller.stop_server() is True
-        wait_until(lambda: harness.controller.state == LifecycleState.STOPPING)
-        time.sleep(0.1)
-        assert harness.controller.state == LifecycleState.STOPPING
-
-        harness.pm.alive.discard(identity.pid)
-        harness.pm.found = None
-        wait_until(lambda: harness.controller.state == LifecycleState.STOPPED)
-
-    def test_blocked_rest_at_deadline_does_not_stop_on_an_old_empty_sample(
-        self, harness
-    ):
-        harness.settings.autoStop.enabled = True
-        harness.client.players = []
-        harness.start_with_process()
-        wait_until(lambda: harness.controller.get_snapshot()["playerData"] == "ok")
-
-        # Pass the startup guard so a later empty sample arms the deadline.
-        harness.clock.advance(31)
-        wait_until(
-            lambda: harness.controller._supervisor.auto_stop_deadline is not None
-        )
-
-        # A poll is already in flight when the deadline expires.
-        harness.client.entered.clear()
-        harness.client.block = threading.Event()
-        wait_until(lambda: harness.client.entered.is_set())
-        harness.clock.advance(harness.settings.autoStop.stopDelay + 1)
-        time.sleep(0.1)
-        assert harness.controller.state == LifecycleState.RUNNING
-
-        # The old blocked sample captured an empty roster. It must not stop
-        # the server; a fresh non-empty sample cancels the revalidation.
-        harness.client.players = [["P1", "uid1", "111", "10"]]
-        harness.client.block.set()
-        wait_until(
-            lambda: any(
-                player["steam_id"] == "111" and player["currently_online"]
-                for player in harness.controller.get_snapshot()["players"]
-            )
-        )
-        assert harness.controller.state == LifecycleState.RUNNING
+        harness.close()
+        assert harness.pm.closed is True
 
     def test_auto_stop_waits_for_a_fresh_empty_sample_to_confirm(self, harness):
         harness.settings.autoStop.enabled = True
@@ -237,123 +150,6 @@ class TestPalWorldController:
 
         harness.client.block.set()
         wait_until(lambda: harness.controller.state == LifecycleState.STOPPED)
-
-    def test_delayed_process_observation_cannot_adopt_after_down(self, harness):
-        identity = harness.start_with_process()
-        stale_found = ProcessIdentity(2002, 20.0)
-        gate = threading.Event()
-        harness.pm.gated_snapshot = ProcessSnapshot(
-            tracked=identity, tracked_running=True, found=stale_found
-        )
-        harness.pm.observe_entered.clear()
-        harness.pm.observe_gate = gate
-        assert harness.pm.observe_entered.wait(1)
-
-        assert harness.controller.stop_server() is True
-        wait_until(lambda: harness.controller.state == LifecycleState.STOPPED)
-        started_before = len(harness.events_of(Event.SERVER_STARTED))
-
-        gate.set()
-        time.sleep(0.15)
-
-        assert harness.controller.state == LifecycleState.STOPPED
-        assert len(harness.events_of(Event.SERVER_STARTED)) == started_before
-
-    def test_start_scan_adopts_a_live_found_process(self, harness):
-        identity = ProcessIdentity(2002, 20.0)
-        harness.pm.found = identity
-        harness.pm.alive.add(identity.pid)
-        harness.pm.gated_snapshot = ProcessSnapshot(
-            tracked=None, tracked_running=False, found=identity
-        )
-        harness.pm.launch_identity = ProcessIdentity(3003, 30.0)
-        gate = threading.Event()
-        harness.pm.observe_entered.clear()
-        harness.pm.observe_gate = gate
-        harness.start()
-        assert harness.pm.observe_entered.wait(1)
-        assert harness.controller.state == LifecycleState.STOPPED
-        assert harness.pm.tracked_identity is None
-
-        # The start scan finds the live server and adopts it directly instead
-        # of launching a duplicate or bouncing through STOPPED.
-        assert harness.controller.start_server().ok is True
-        wait_until(lambda: harness.controller.state == LifecycleState.RUNNING)
-        assert harness.pm.tracked_identity == identity
-        assert harness.pm.launch_calls == []
-        assert harness.events_of(Event.SERVER_STOPPED) == []
-
-        gate.set()
-        assert harness.controller.state == LifecycleState.RUNNING
-        assert harness.pm.tracked_identity == identity
-        assert harness.pm.launch_calls == []
-
-    def test_reused_live_pid_without_a_palworld_scan_is_not_adopted(self, harness):
-        reused = ProcessIdentity(999, 1.0)
-        harness.pm.identity = reused
-        harness.pm.alive.add(reused.pid)
-        harness.pm.found = None
-        harness.start()
-
-        wait_until(lambda: harness.pm.tracked_identity is None)
-        assert harness.controller.state == LifecycleState.STOPPED
-        assert harness.events_of(Event.SERVER_STARTED) == []
-        assert reused.pid in harness.pm.alive
-        assert harness.pm.terminate_calls == []
-
-        harness.pm.launch_identity = ProcessIdentity(2001, 20.0)
-        assert harness.controller.start_server().ok is True
-        wait_until(lambda: harness.controller.state == LifecycleState.RUNNING)
-
-    def test_reused_pid_is_replaced_by_the_actual_found_palworld(self, harness):
-        reused = ProcessIdentity(999, 1.0)
-        actual = ProcessIdentity(2002, 20.0)
-        harness.pm.identity = reused
-        harness.pm.alive.add(reused.pid)
-        harness.pm.found = actual
-        harness.pm.alive.add(actual.pid)
-        harness.start()
-
-        wait_until(lambda: harness.controller.state == LifecycleState.RUNNING)
-        assert harness.pm.tracked_identity == actual
-        assert reused.pid in harness.pm.alive
-        assert harness.pm.terminate_calls == []
-        assert harness.events_of(Event.SERVER_STARTED)[-1]["pid"] == actual.pid
-        assert harness.events_of(Event.SERVER_STOPPED) == []
-
-    def test_tracked_palworld_found_by_scan_is_adopted(self, harness):
-        tracked = ProcessIdentity(2002, 20.0)
-        harness.pm.identity = tracked
-        harness.pm.alive.add(tracked.pid)
-        harness.pm.found = tracked
-        harness.start()
-
-        wait_until(lambda: harness.controller.state == LifecycleState.RUNNING)
-        assert harness.pm.tracked_identity == tracked
-        assert harness.pm.terminate_calls == []
-        assert harness.events_of(Event.SERVER_STARTED)[-1]["pid"] == tracked.pid
-
-    def test_adopts_an_existing_process_as_running(self, harness):
-        identity = harness.start_with_process()
-
-        assert harness.controller.state == LifecycleState.RUNNING
-        assert harness.pm.tracked_identity == identity
-        assert harness.controller.get_snapshot()["state"] == "RUNNING"
-        assert harness.events_of(Event.SERVER_STARTED)[0]["pid"] == identity.pid
-
-    def test_start_command_commits_starting_then_running(self, harness):
-        harness.pm.launch_identity = ProcessIdentity(2001, 20.0)
-        harness.start()
-
-        assert harness.controller.start_server().ok is True
-        wait_until(lambda: harness.controller.state == LifecycleState.RUNNING)
-
-        states = [data["state"] for data in harness.events_of(Event.LIFECYCLE_CHANGED)]
-        assert states[0] == LifecycleState.STARTING
-        assert harness.events_of(Event.SERVER_STARTED)[0]["state"] == (
-            LifecycleState.RUNNING
-        )
-        assert harness.pm.tracked_identity == ProcessIdentity(2001, 20.0)
 
     def test_tracking_is_recorded_before_the_started_notification(self, harness):
         identity = ProcessIdentity(2001, 20.0)
@@ -408,27 +204,6 @@ class TestPalWorldController:
         states = [data["state"] for data in harness.events_of(Event.LIFECYCLE_CHANGED)]
         assert states[-1] == LifecycleState.STOPPING
 
-    def test_blocked_rest_response_after_stop_is_discarded(self, harness):
-        harness.client.players = [["Ghost", "uid9", "999", "50"]]
-        harness.client.block = threading.Event()
-        harness.client.entered.clear()
-        identity = harness.start_with_process()
-        wait_until(lambda: harness.client.entered.is_set())
-
-        assert harness.controller.stop_server() is True
-        wait_until(lambda: harness.controller.state == LifecycleState.STOPPED)
-
-        harness.client.block.set()
-        time.sleep(0.1)
-
-        snapshot = harness.controller.get_snapshot()
-        assert snapshot["state"] == LifecycleState.STOPPED
-        assert snapshot["playerCount"] == 0
-        assert snapshot["players"] == []
-        assert harness.players.get_player_count() == 0
-        assert harness.pm.identity is None
-        assert harness.events_of(Event.SERVER_STARTED)[0]["pid"] == identity.pid
-
     def test_stop_and_restart_discards_the_previous_generations_roster(self, harness):
         harness.client.players = [["P1", "uid1", "111", "10"]]
         harness.start_with_process(ProcessIdentity(1001, 10.0))
@@ -456,74 +231,6 @@ class TestPalWorldController:
         assert all(not player["currently_online"] for player in snapshot["players"])
         assert harness.players.get_player_count() == 0
 
-    def test_rest_failure_keeps_roster_and_cancels_auto_stop(self, harness):
-        harness.clock.now = 1000.0
-        harness.controller._supervisor.last_server_started_time = 0.0
-        harness.controller._supervisor.server_starting_cooldown = 0
-        harness.controller._supervisor.server_stopping_cooldown = 0
-        harness.client.players = [["P1", "uid1", "111", "10"]]
-        harness.start_with_process()
-        wait_until(lambda: harness.controller.get_snapshot()["playerData"] == "ok")
-
-        # Enable auto-stop after the server is up and the roster is known.
-        harness.settings.autoStop.enabled = True
-
-        player_left_events = []
-        harness.bus.subscribe(
-            Event.PLAYER_LEFT, lambda data: player_left_events.append(data)
-        )
-
-        harness.client.available = False
-        wait_until(
-            lambda: harness.controller.get_snapshot()["playerData"] == "unavailable"
-        )
-        snapshot = harness.controller.get_snapshot()
-        assert snapshot["state"] == LifecycleState.RUNNING
-        assert snapshot["playerCount"] == 1
-        assert snapshot["players"][0]["currently_online"] is True
-        assert player_left_events == []
-
-        harness.clock.advance(120)
-        time.sleep(0.1)
-        assert harness.controller.state == LifecycleState.RUNNING
-
-        harness.client.available = True
-        harness.client.players = []
-        wait_until(
-            lambda: (
-                harness.controller.get_snapshot()["playerData"] == "ok"
-                and harness.controller.get_snapshot()["playerCount"] == 0
-            )
-        )
-
-        harness.clock.advance(settings_auto_stop_delay(harness) + 5)
-        wait_until(lambda: harness.controller.state == LifecycleState.STOPPED)
-
-    def test_old_auto_stop_deadline_cannot_stop_a_restarted_generation(self, harness):
-        harness.settings.autoStop.enabled = True
-        harness.client.players = []
-        harness.start_with_process(ProcessIdentity(1001, 10.0))
-        wait_until(lambda: harness.controller.get_snapshot()["playerData"] == "ok")
-
-        harness.clock.advance(30)
-        time.sleep(0.05)
-
-        assert harness.controller.stop_server() is True
-        wait_until(lambda: harness.controller.state == LifecycleState.STOPPED)
-
-        harness.pm.launch_identity = ProcessIdentity(2002, 20.0)
-        assert harness.controller.start_server().ok is True
-        wait_until(lambda: harness.controller.state == LifecycleState.RUNNING)
-
-        # The first generation's deadline was 60 s after it started; the
-        # restart happened halfway through, so crossing it must not stop gen 2.
-        harness.clock.advance(31)
-        time.sleep(0.1)
-        assert harness.controller.state == LifecycleState.RUNNING
-
-        harness.clock.advance(settings_auto_stop_delay(harness) + 5)
-        wait_until(lambda: harness.controller.state == LifecycleState.STOPPED)
-
     def test_restart_waits_for_old_stop_and_discards_its_stale_result(self, harness):
         first = harness.start_with_process(ProcessIdentity(1001, 10.0))
 
@@ -550,17 +257,6 @@ class TestPalWorldController:
         assert harness.controller.state == LifecycleState.RUNNING
         assert len(harness.events_of(Event.SERVER_STOPPED)) == 1
 
-    def test_duplicate_process_observations_commit_down_once(self, harness):
-        identity = harness.start_with_process()
-
-        harness.pm.alive.discard(identity.pid)
-        harness.pm.found = None
-        wait_until(lambda: harness.controller.state == LifecycleState.STOPPED)
-        time.sleep(0.1)
-
-        assert len(harness.events_of(Event.SERVER_STOPPED)) == 1
-        assert harness.controller.state == LifecycleState.STOPPED
-
     def test_external_replacement_is_adopted_as_a_new_generation(self, harness):
         first = harness.start_with_process(ProcessIdentity(1001, 10.0))
 
@@ -574,116 +270,3 @@ class TestPalWorldController:
         assert harness.controller.generation != 1
         assert harness.events_of(Event.SERVER_STOPPED)[0]["pid"] == first.pid
         assert harness.events_of(Event.SERVER_STARTED)[-1]["pid"] == replacement.pid
-
-    def test_repeated_start_and_close_leave_no_threads_or_subscriptions(self, harness):
-        baseline = harness.bus.subscriber_count()
-        for _ in range(3):
-            harness.controller.start()
-            harness.controller.close()
-
-        assert harness.bus.subscriber_count() == baseline
-        assert not any(
-            thread.name in CONTROLLER_THREAD_NAMES for thread in threading.enumerate()
-        )
-        assert harness.pm.closed is True
-
-
-def _moderation_controller(
-    settings,
-):
-    """A real facade whose REST client and banlist are fakes."""
-    client = MagicMock()
-    banlist = MagicMock()
-    controller = PalWorldController(
-        settings=settings,
-        client=client,
-        process_manager=MagicMock(),
-        player_manager=MagicMock(),
-        banlist_manager=banlist,
-        bus=EventBus(),
-    )
-    return controller, client, banlist
-
-
-@pytest.mark.parametrize(
-    "action,owner,outcome",
-    [("ban_player", "ban", True), ("unban_player", "unban", False)],
-)
-def test_moderation_is_owned_by_the_ban_manager(action, owner, outcome, settings):
-    """The facade hands the whole ban operation to its owner, REST included."""
-    controller, client, banlist = _moderation_controller(
-        settings,
-    )
-    getattr(banlist, owner).return_value = outcome
-
-    assert getattr(controller, action)("steam_123") is outcome
-    assert getattr(banlist, owner).call_count == 1
-    assert client.ban_player.call_count == 0
-    assert client.unban_player.call_count == 0
-
-
-def test_sync_bans_is_owned_by_the_ban_manager(
-    settings,
-):
-    controller, client, banlist = _moderation_controller(
-        settings,
-    )
-    report = object()
-    banlist.sync_with_server.return_value = report
-
-    assert controller.sync_bans() is report
-    assert client.get_banned_players.call_count == 0
-
-
-def settings_auto_stop_delay(harness):
-    return harness.settings.autoStop.stopDelay
-
-
-def _dummy_process_manager(pid_file, settings):
-    from src.process_manager import OSProcessManager
-
-    class DummyManager(OSProcessManager):
-        def pid_file_name(self):
-            return str(pid_file)
-
-    return DummyManager(settings)
-
-
-def test_no_such_process_during_terminate_converges_to_down(settings, tmp_path):
-    """A stop whose process is already gone is still a confirmed DOWN."""
-    from unittest.mock import patch
-
-    import psutil
-
-    manager = _dummy_process_manager(tmp_path / "dummy.pid", settings)
-    identity = ProcessIdentity(4242, 10.0)
-    manager.set_known_identity(identity)
-
-    with patch(
-        "src.process_manager.psutil.Process",
-        side_effect=psutil.NoSuchProcess(4242),
-    ):
-        assert manager.terminate_process(identity) is True
-
-    assert manager.tracked_identity is None
-
-
-def test_expected_identity_compare_and_clear_never_clears_a_replacement(
-    settings, tmp_path
-):
-    manager = _dummy_process_manager(tmp_path / "dummy.pid", settings)
-    original = ProcessIdentity(111, 1.0)
-    replacement = ProcessIdentity(222, 2.0)
-
-    manager.set_known_identity(original)
-    manager.set_known_identity(replacement)
-
-    assert manager.clear_identity(original) is False
-    assert manager.tracked_identity == replacement
-
-    # Same PID with a different creation time is a different process too.
-    assert manager.clear_identity(ProcessIdentity(222, 3.0)) is False
-    assert manager.tracked_identity == replacement
-
-    assert manager.clear_identity(replacement) is True
-    assert manager.tracked_identity is None

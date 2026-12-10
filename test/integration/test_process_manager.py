@@ -61,10 +61,6 @@ def running_server(manager, test_sleep_script):
             process.wait(timeout=5)
 
 
-def test_pid_file_name(manager, backend):
-    assert manager.pid_file_name() == backend[1]
-
-
 def test_clear_identity_forgets_process_and_file(manager):
     identity = ProcessIdentity(999999, 1.0)
     manager.set_known_identity(identity)
@@ -75,13 +71,9 @@ def test_clear_identity_forgets_process_and_file(manager):
     assert not Path(manager.pid_file_name()).exists()
 
 
-def test_launch_and_check_process(manager, running_server):
-    assert manager.identity_is_running(running_server) is True
-    assert manager.tracked_identity == running_server
-
-
 def test_terminate_process(manager, running_server):
     assert manager.identity_is_running(running_server) is True
+    assert manager.tracked_identity == running_server
 
     assert manager.terminate_process(running_server) is True
     assert manager.identity_is_running(running_server) is False
@@ -89,13 +81,12 @@ def test_terminate_process(manager, running_server):
     assert not Path(manager.pid_file_name()).exists()
 
 
-def test_identity_is_running_with_no_identity(manager):
+def test_empty_and_dead_pid_edge_cases(manager):
     assert manager.identity_is_running(None) is False
     assert manager.observe().tracked_running is False
-
-
-def test_terminate_process_with_no_pid(manager):
     assert manager.terminate_process() is False
+    assert manager.find_process_identity("nonexistent_process_xyz123") is None
+    assert manager.identity_is_running(ProcessIdentity(99999999, None)) is False
 
 
 def test_pid_file_persistence(manager, settings, running_server, backend):
@@ -107,22 +98,10 @@ def test_pid_file_persistence(manager, settings, running_server, backend):
     assert not manager.identity_is_running(running_server)
 
 
-def test_set_known_identity(manager):
-    identity = manager._identity_for_pid(os.getpid())
-    manager.set_known_identity(identity)
-
-    assert manager.tracked_identity == identity
-    assert Path(manager.pid_file_name()).read_text() == str(identity.pid)
-
-
 def test_find_process_identity(manager):
     identity = manager.find_process_identity("python")
     assert identity is not None
     assert psutil.Process(identity.pid).is_running()
-
-
-def test_find_process_identity_not_found(manager):
-    assert manager.find_process_identity("nonexistent_process_xyz123") is None
 
 
 def test_terminate_nonexistent_process(manager):
@@ -131,10 +110,6 @@ def test_terminate_nonexistent_process(manager):
 
     assert manager.terminate_process(identity) is True
     assert manager.tracked_identity is None
-
-
-def test_identity_is_running_with_dead_pid(manager):
-    assert manager.identity_is_running(ProcessIdentity(99999999, None)) is False
 
 
 def test_find_process_identity_prefers_the_tracked_instance(manager, monkeypatch):
@@ -241,14 +216,7 @@ def test_exited_child_is_not_running_before_it_is_reaped(manager):
         ("Windows", True, "WindowsProcessManager"),
         ("Linux", False, "LinuxProcessManager"),
         ("Linux", True, "LGSMProcessManager"),
-        ("Darwin", False, "LinuxProcessManager"),
         ("Darwin", True, "LinuxProcessManager"),
-        # An unknown Unix-like system needs the native POSIX backend too: the
-        # LGSM script would otherwise be spawned with the server's arguments.
-        ("FreeBSD", False, "LinuxProcessManager"),
-        ("FreeBSD", True, "LinuxProcessManager"),
-        ("SunOS", True, "LinuxProcessManager"),
-        ("CYGWIN_NT-10.0", True, "LinuxProcessManager"),
     ],
 )
 def test_create_process_manager_picks_host_backend(

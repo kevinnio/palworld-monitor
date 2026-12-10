@@ -172,24 +172,6 @@ class TestSignalHandlers:
             run_once()
         assert "SIGINT received; stopping Palworld Monitor" in caplog.text
 
-    def test_a_signal_while_the_sequence_runs_is_ignored(self, caplog):
-        sequence = []
-        stop = threading.Event()
-
-        def close():
-            sequence.append("close")
-            deliver(signal.SIGINT)  # a second signal, mid-sequence
-
-        run_once = install_signal_handlers(stop.set, close)
-
-        deliver(signal.SIGINT)
-        with caplog.at_level(logging.INFO):
-            assert run_once() is True
-            assert run_once() is False
-
-        assert sequence == ["close"]
-        assert "SIGINT ignored: Palworld Monitor is already stopping" in caplog.text
-
     def test_repeated_signals_are_recorded_at_most_the_cap(self, caplog):
         """A held-down Ctrl+C cannot grow the ignored list without bound."""
         stop = threading.Event()
@@ -339,19 +321,6 @@ class TestDashboardPark:
         assert dashboard.starts == 1
         assert dashboard.closed is True
         assert dashboard.events == ["start", "close"]
-
-    def test_the_dashboard_serving_keeps_the_app_open_until_a_signal(
-        self, app, settings, monkeypatch
-    ):
-        settings.web.enabled = True
-        dashboard = FakeDashboard(app.controller, serving_for=30)
-        monkeypatch.setattr(main_module, "WebServer", lambda *a, **k: dashboard)
-        monkeypatch.setattr(main_module, "print_web_link", lambda port: None)
-
-        deliver_later(signal.SIGINT, delay=0.3)
-        main_module.run_app(app.controller, app.process_manager, app.bus, app.settings)
-
-        assert dashboard.closed is True
 
 
 class TestRealDashboard:

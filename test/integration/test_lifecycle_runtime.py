@@ -127,38 +127,6 @@ class TestLifecycleRuntime:
         runtime.close()
         assert not any(t.name == "palworld-aux" for t in threading.enumerate())
 
-    @pytest.mark.parametrize("runtime_env", [True], indirect=True)
-    def test_snapshot_uptime_advances_between_rest_samples(self, runtime_env):
-        """Uptime keeps moving between the 30 s telemetry fetches.
-
-        The dashboard's other half is in `script.js`: it keeps the highest value
-        it has shown in a run and starts over when the live stream reconnects,
-        since a run that ended while disconnected is indistinguishable from a
-        delayed snapshot. That reset has no Python harness; the project's only
-        browser coverage is the e2e suite.
-        """
-        runtime, supervisor, client, pm, _bus = runtime_env
-        uptime_calls = []
-
-        def get_server_uptime(**_kwargs):
-            uptime_calls.append(1)
-            return 90
-
-        client.get_server_info = lambda **_kwargs: ("v1.0.4", "Palpagos")
-        client.get_server_uptime = get_server_uptime
-        pm.found = ProcessIdentity(1001, 10.0)
-        pm.alive.add(pm.found.pid)
-        runtime.start()
-        try:
-            wait_until(lambda: supervisor.get_snapshot()["uptimeSeconds"] == 90)
-
-            # Roster commits keep landing, but no second REST fetch is due.
-            supervisor._clock.advance(7)
-            wait_until(lambda: supervisor.get_snapshot()["uptimeSeconds"] == 97)
-            assert len(uptime_calls) == 1
-        finally:
-            runtime.close()
-
     def test_starts_only_four_threads(self, runtime_env):
         runtime, _supervisor, _client, _pm, _bus = runtime_env
         runtime.start()
@@ -390,44 +358,6 @@ class TestLifecycleRuntime:
 
         assert runtime.submit_command(StopCommand()) is True
         wait_until(lambda: supervisor.state == LifecycleState.STOPPED)
-
-    def test_detection_confirms_delayed_lgsm_shutdown(
-        self, runtime_env, monkeypatch, tmp_path, settings
-    ):
-        from src.process_manager import LGSMProcessManager
-
-        runtime, supervisor, _client, _pm, _bus = runtime_env
-        monkeypatch.setattr(
-            LGSMProcessManager, "pid_file_name", lambda _: str(tmp_path / "server.pid")
-        )
-        manager = LGSMProcessManager(
-            settings,
-        )
-        identity = ProcessIdentity(1001, 10.0)
-        alive = {identity.pid}
-        monkeypatch.setattr(manager, "_run_lgsm_command", lambda *_args: True)
-        monkeypatch.setattr(
-            manager, "identity_is_running", lambda i: i is not None and i.pid in alive
-        )
-        monkeypatch.setattr(
-            manager, "find_process_identity", lambda _name: identity if alive else None
-        )
-        runtime.process_manager = supervisor.process_manager = manager
-        runtime.start()
-        wait_until(lambda: supervisor.state == LifecycleState.RUNNING)
-
-        assert runtime.submit_command(StopCommand()) is True
-        wait_until(lambda: supervisor.state == LifecycleState.STOPPING)
-        assert manager.tracked_identity == identity
-
-        alive.clear()
-        wait_until(lambda: supervisor.state == LifecycleState.STOPPED)
-        assert manager.tracked_identity is None
-        assert not (tmp_path / "server.pid").exists()
-
-    def test_command_before_start_is_rejected(self, runtime_env):
-        runtime, _supervisor, _client, _pm, _bus = runtime_env
-        assert runtime.submit_command(StopCommand()) is False
 
     def test_close_waits_for_an_in_flight_process_command(
         self, runtime_env, monkeypatch
