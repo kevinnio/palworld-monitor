@@ -146,14 +146,33 @@ def _panel_height(page) -> float:
     return page.locator(".roster").bounding_box()["height"]
 
 
-def test_offline_rows_collapse_without_moving_the_panel(roster_page):
+def test_offline_rows_collapse_with_a_summary_at_the_end(roster_page):
     page = roster_page
     summary = page.locator(".roster-summary-toggle")
     expect(summary).to_have_count(1)
     expect(summary).to_have_text("98 offline, show")
     expect(summary).to_have_attribute("aria-expanded", "false")
     expect(page.locator(".player-row.offline")).to_have_count(0)
-    expect(page.locator(".players-table tbody tr")).to_have_count(7)
+    rows = page.locator(".players-table tbody tr")
+    expect(rows).to_have_count(7)
+    # Every shown row comes before the summary, so nothing visible is below it.
+    assert page.evaluate(
+        "() => [...document.querySelectorAll('.players-table tbody tr')]"
+        ".map(row => row.className)"
+    ) == [
+        "player-row online",
+        "player-row online",
+        "player-row online",
+        "player-row online",
+        "player-row banned",
+        "player-row banned",
+        "roster-summary-row",
+    ]
+    # The banned rows sit whole inside the collapsed list.
+    list_box = page.locator("#playersInfo").bounding_box()
+    for banned in page.locator(".player-row.banned").all():
+        box = banned.bounding_box()
+        assert box["y"] + box["height"] <= list_box["y"] + list_box["height"]
     collapsed_height = _panel_height(page)
 
     summary.click()
@@ -161,12 +180,140 @@ def test_offline_rows_collapse_without_moving_the_panel(roster_page):
         "aria-expanded", "true"
     )
     expect(page.locator(".player-row.offline")).to_have_count(98)
-    expect(page.locator(".players-table tbody tr")).to_have_count(105)
-    assert _panel_height(page) == collapsed_height
+    expect(rows).to_have_count(105)
+    assert page.evaluate(
+        "() => document.querySelector('.players-table tbody tr:last-child')"
+        ".classList.contains('roster-summary-row')"
+    )
+    # The expanded roster reaches the cap, which is taller than the compact
+    # collapsed list.
+    assert _panel_height(page) > collapsed_height
     # The toggle keeps focus while the table is rebuilt around it.
     assert page.evaluate(
         "() => document.activeElement.classList.contains('roster-summary-toggle')"
     )
+
+
+def test_small_roster_keeps_an_intrinsic_height(roster_page):
+    page = roster_page
+    region = page.locator("#playersInfo")
+    full_panel = _panel_height(page)
+    page.locator(".roster-summary-toggle").click()
+    page.evaluate("document.getElementById('playersInfo').scrollTop = 1000")
+    expect(region).to_have_attribute("data-scroll", "middle")
+
+    def show(players):
+        page.evaluate(
+            """players => applySnapshot({
+                revision: latestSnapshot.revision + 1,
+                state: 'RUNNING',
+                playerData: 'ok',
+                playerCount: players.filter(p => p.currently_online).length,
+                players,
+                banned_players: [],
+                uptimeSeconds: 30,
+            }, {stopDelay: 0})""",
+            players,
+        )
+
+    show(
+        [
+            {
+                "name": f"Quiet Pal {index}",
+                "steam_id": f"7656119800002000{index}",
+                "level": str(10 + index),
+                "currently_online": True,
+                "last_online": 1700000000,
+            }
+            for index in range(3)
+        ]
+    )
+    expect(page.locator(".players-table tbody tr")).to_have_count(3)
+    expect(page.locator(".roster-summary-row")).to_have_count(0)
+    # A rebuild that shrinks the list clears the edge fade it no longer needs.
+    expect(region).to_have_attribute("data-scroll", "none")
+    three_height = page.locator("#playersInfo").bounding_box()["height"]
+    assert three_height < 260
+    assert _panel_height(page) < full_panel
+    assert (
+        page.evaluate(
+            "() => { const el = document.getElementById('playersInfo');"
+            " return el.scrollHeight - el.clientHeight; }"
+        )
+        == 0
+    )
+
+    show([])
+    expect(page.locator(".players-table")).to_have_count(0)
+    assert page.locator("#playersInfo").bounding_box()["height"] < three_height
+
+
+def test_scroll_fade_follows_scroll_resize_and_rebuild(roster_page):
+    page = roster_page
+    region = page.locator("#playersInfo")
+
+    # The collapsed list usually fits; whatever it measures, a short window
+    # caps it and turns the bottom fade on, and the old state returns.
+    state_800 = region.get_attribute("data-scroll")
+    assert state_800 in ("none", "start")
+    page.set_viewport_size({"width": 1280, "height": 600})
+    expect(region).to_have_attribute("data-scroll", "start")
+    page.wait_for_timeout(200)
+    assert (
+        page.evaluate(
+            "getComputedStyle(document.getElementById('playersInfo'), '::after').opacity"
+        )
+        == "1"
+    )
+    page.set_viewport_size({"width": 1280, "height": 800})
+    expect(region).to_have_attribute("data-scroll", state_800)
+
+    page.locator(".roster-summary-toggle").click()
+    expect(region).to_have_attribute("data-scroll", "start")
+    page.evaluate(
+        "() => { const el = document.getElementById('playersInfo');"
+        " el.scrollTop = el.scrollHeight; }"
+    )
+    expect(region).to_have_attribute("data-scroll", "end")
+    page.wait_for_timeout(200)
+    assert (
+        page.evaluate(
+            "getComputedStyle(document.getElementById('playersInfo'), '::after').opacity"
+        )
+        == "0"
+    )
+
+    page.evaluate(
+        "() => { const el = document.getElementById('playersInfo');"
+        " el.scrollTop = el.scrollHeight / 2; }"
+    )
+    expect(region).to_have_attribute("data-scroll", "middle")
+
+    # A rebuilt table keeps the measured state, and the fade follows the theme.
+    light_fade = page.evaluate(
+        "getComputedStyle(document.getElementById('playersInfo'), '::after')"
+        ".backgroundImage"
+    )
+    page.evaluate(
+        """() => {
+            const data = Object.assign({}, latestSnapshot, {
+                revision: latestSnapshot.revision + 1,
+            });
+            data.players = data.players.map(player => ({
+                ...player,
+                level: String(Number(player.level) + 1),
+            }));
+            applySnapshot(data, {stopDelay: 0});
+        }"""
+    )
+    expect(region).to_have_attribute("data-scroll", "middle")
+    page.evaluate("document.documentElement.dataset.theme = 'dark'")
+    dark_fade = page.evaluate(
+        "getComputedStyle(document.getElementById('playersInfo'), '::after')"
+        ".backgroundImage"
+    )
+    assert "rgb(251, 253, 248)" in light_fade
+    assert "rgb(20, 33, 31)" in dark_fade
 
 
 def test_header_stays_put_while_the_list_scrolls(roster_page):

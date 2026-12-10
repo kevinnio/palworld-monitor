@@ -206,16 +206,30 @@ button, input { font: inherit; }
     font: 600 12px var(--mono); color: var(--muted);
 }
 
-/* The roster keeps one fixed height so the panel never grows with the
-   roster and never jumps when offline rows expand. It is capped in viewport
-   units so a short window still leaves the toolbar and heading visible. */
+/* The roster grows with its content and only caps at roughly one screen, so
+   a quiet server keeps a compact panel. The cap is in viewport units so a
+   short window still leaves the toolbar and heading visible. */
 .roster-scroll {
-    height: clamp(220px, 50vh, 500px);
+    max-height: clamp(220px, 62vh, 560px);
     overflow-y: auto;
     overflow-x: hidden;
     overscroll-behavior: contain;
     scrollbar-gutter: stable;
+    --roster-fade-size: 14px;
 }
+/* A clipped row at the bottom fades under a strip of the panel surface, so
+   the cut reads as "there is more" instead of broken. The strip is sticky and
+   pinned to the scrollport; script.js sets data-scroll to start, middle, end
+   or none from the measured position. The sticky column header already marks
+   the top edge, so no top strip is drawn over it. */
+.roster-scroll::after {
+    content: ""; position: sticky; left: 0; bottom: 0; z-index: 1; display: block;
+    height: var(--roster-fade-size); margin-top: calc(-1 * var(--roster-fade-size));
+    pointer-events: none; opacity: 0; transition: opacity .12s ease;
+    background: linear-gradient(transparent, var(--surface));
+}
+.roster-scroll[data-scroll="start"]::after,
+.roster-scroll[data-scroll="middle"]::after { opacity: 1; }
 .roster-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 .players-table { width: 100%; border-collapse: collapse; }
@@ -402,7 +416,7 @@ button, input { font: inherit; }
     .search-field input { min-height: 40px; font-size: 16px; }
     .search-clear { width: 36px; height: 36px; }
     .search-count { font-size: 12px; }
-    .roster-scroll { height: clamp(240px, 50vh, 420px); }
+    .roster-scroll { max-height: clamp(240px, 52vh, 420px); }
     .players-table .roster-summary-row { display: block; }
     .players-table .roster-summary-row td {
         display: block; margin: 10px; padding: 8px 10px;

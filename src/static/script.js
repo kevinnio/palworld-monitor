@@ -415,26 +415,23 @@ function buildRosterView(allPlayers, stopped, playerData) {
     const players = filterPlayers(allPlayers);
     const offlineCount = players.filter(isOfflinePlayer).length;
     const showSummary = activeFilter === 'all' && offlineCount > 0;
-    const rows = [];
-    let summaryAdded = false;
+    const expanded = Boolean(query) || offlineExpanded;
+    // Every row that is shown comes first, so the summary never pushes an
+    // online or banned row under the fold; it sits at the end of the list.
+    const rows = players
+        .filter(player => expanded || !showSummary || !isOfflinePlayer(player))
+        .map(player => ({ type: 'player', player }));
 
-    for (const player of players) {
-        if (isOfflinePlayer(player)) {
-            if (showSummary && !summaryAdded) {
-                // A query always reveals its matches, so the summary then only
-                // reports how many offline players it found. Otherwise it is
-                // the toggle that shows and hides the offline rows in place.
-                rows.push({
-                    type: 'summary',
-                    count: offlineCount,
-                    expanded: Boolean(query) || offlineExpanded,
-                    interactive: !query,
-                });
-                summaryAdded = true;
-            }
-            if (showSummary && !query && !offlineExpanded) continue;
-        }
-        rows.push({ type: 'player', player });
+    if (showSummary) {
+        // A query always reveals its matches, so the summary then only
+        // reports how many offline players it found. Otherwise it is the
+        // toggle that shows and hides the offline rows above it.
+        rows.push({
+            type: 'summary',
+            count: offlineCount,
+            expanded,
+            interactive: !query,
+        });
     }
 
     return {
@@ -493,6 +490,32 @@ function appendOfflineSummaryRow(tbody, summary, focused) {
     return focused?.dataset.rosterToggle !== undefined ? button : null;
 }
 
+// Any scroll region can ask for its clipped edges: whether content is hidden
+// above, below, both, or neither. One attribute carries the answer and CSS
+// draws the surface-coloured strips; the region itself stays unchanged.
+const scrollFadeRegions = new WeakSet();
+const SCROLL_FADE_SLACK = 1;
+
+function scrollFadeState(region) {
+    const maxScroll = region.scrollHeight - region.clientHeight;
+    if (maxScroll <= SCROLL_FADE_SLACK) return 'none';
+    if (region.scrollTop <= SCROLL_FADE_SLACK) return 'start';
+    if (region.scrollTop >= maxScroll - SCROLL_FADE_SLACK) return 'end';
+    return 'middle';
+}
+
+function syncScrollFade(region) {
+    if (!region) return;
+    region.dataset.scroll = scrollFadeState(region);
+}
+
+function bindScrollFade(region) {
+    if (!region || scrollFadeRegions.has(region)) return;
+    scrollFadeRegions.add(region);
+    region.addEventListener('scroll', () => syncScrollFade(region), { passive: true });
+    syncScrollFade(region);
+}
+
 function renderRoster(view) {
     const roster = byId('playersInfo');
     // Preserve the focused control and the scroll position across a rebuild.
@@ -516,6 +539,7 @@ function renderRoster(view) {
     }
 
     roster.scrollTop = scrollTop;
+    syncScrollFade(roster);
     if (focused) (replacementFocus || roster).focus({ preventScroll: true });
 }
 
@@ -776,6 +800,9 @@ async function handlePlayerAction(action, player, button = null) {
 }
 
 function initRosterControls() {
+    bindScrollFade(byId('playersInfo'));
+    window.addEventListener('resize', () => syncScrollFade(byId('playersInfo')));
+
     for (const chip of document.querySelectorAll('.filter-chip')) {
         chip.addEventListener('click', () => {
             activeFilter = chip.dataset.filter || 'all';
