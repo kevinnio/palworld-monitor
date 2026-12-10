@@ -52,6 +52,7 @@
                 <h1 id="dashboardTitle">Dashboard</h1>
                 <p id="serverName" class="hero-subtitle"{% if not data.palServerName %} style="display: none;"{% endif %}>{{ data.palServerName or '' }}</p>
             </div>
+            {% set update_in_progress = data.serverUpdate is defined and data.serverUpdate and data.serverUpdate.running %}
             <div class="hero-controls">
                 <div class="server-badge" role="status" aria-label="Server status">
                     <span id="serverStatusOn" class="status-on"{% if state != 'RUNNING' %} style="display: none;"{% endif %}>Online</span>
@@ -59,7 +60,7 @@
                     <span id="serverStateText" class="status-transitional"{% if state not in ('STARTING', 'STOPPING') %} style="display: none;"{% endif %}>{{ state|capitalize }}</span>
                 </div>
                 {% if web.controlServer %}
-                <button id="onBtn" class="btn btn-primary" type="button" {% if state != 'STOPPED' %}style="display: none;"{% endif %}
+                <button id="onBtn" class="btn btn-primary" type="button" {% if state != 'STOPPED' or update_in_progress %}style="display: none;"{% endif %}
                     onclick="handleServerAction('startServer', this)">{{ icon('power') }} <span class="btn-label">Start Server</span></button>
                 <button id="offBtn" class="btn hero-btn" type="button" {% if state != 'RUNNING' %}style="display: none;"{% endif %}
                     onclick="confirmAndHandleServerAction('stopServer', this)">{{ icon('power') }} <span class="btn-label">Stop Server</span></button>
@@ -123,7 +124,7 @@
                 {% if serverUpdate.enabled %}
                 {% set update_running = su and su.running %}
                 {% set update_queued = su and su.queued %}
-                {% set update_offer = su and su.offerUpdate and not update_running and not update_queued %}
+                {% set update_offer = su and su.offerUpdate and su.steamcmdConfigured and not update_running and not update_queued %}
                 {% set update_progress = update_running and su.progress %}
                 {% set update_determinate = update_progress and su.progress.percent is not none %}
                 <div id="serverUpdateCard" class="update-card">

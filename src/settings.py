@@ -378,6 +378,17 @@ class ServerUpdateSettings(Section):
             elif not os.path.isfile(resolved):
                 errors.append(f"steamcmd path is not a file: {steamcmd_path}")
 
+        # An automatic update has no other way to run steamcmd, so the
+        # combination would only queue a download that must fail.
+        if (
+            self.enabled
+            and self.autoUpdateOnStop
+            and not (isinstance(steamcmd_path, str) and steamcmd_path.strip())
+        ):
+            errors.append(
+                "serverUpdate.autoUpdateOnStop requires serverUpdate.steamcmdPath"
+            )
+
         install_dir = self.installDir
         if isinstance(install_dir, str) and install_dir.strip():
             resolved = shutil.which(install_dir) or install_dir

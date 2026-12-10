@@ -17,6 +17,7 @@ import threading
 from src.lifecycle.messages import (
     LaunchRequest,
     LaunchResult,
+    LifecycleState,
     PollRequest,
     ProcessObservation,
     ProcessScanRequest,
@@ -212,6 +213,20 @@ class LifecycleRuntime:
             return False
         return command.result
 
+    def submit_observation(self, item) -> bool:
+        """Hand a message to the lifecycle thread without waiting for an answer.
+
+        Used by work that starts off the lifecycle thread and only has to be
+        committed by it — a finished build check — so that thread stays the
+        only writer and publisher of state. Work that needs a result goes
+        through ``submit_command``.
+        """
+        if not self._started or self._closing.is_set():
+            logging.warning("Controller is not running; observation ignored")
+            return False
+        self._observations.put(item)
+        return True
+
     # ------------------------------------------------------------------
     # Lifecycle thread
     # ------------------------------------------------------------------
@@ -363,7 +378,25 @@ class LifecycleRuntime:
         supervisor — the only writer of state — commits and publishes them.
         The world save ran ahead of this, with the stop request that let the
         update fire (see ``_run_save``).
+
+        The request is armed from ``STOPPED`` at one generation; the shared
+        worker may reach it later, so the state and generation are checked
+        again before steamcmd is launched. A server that came up in between
+        must not have its files replaced under it.
         """
+        if (
+            self.supervisor.state != LifecycleState.STOPPED
+            or self.supervisor.generation != request.generation
+        ):
+            logging.warning(
+                "The server is no longer stopped; skipping the queued build update"
+            )
+            self._observations.put(
+                ServerUpdateResult(
+                    request.generation, False, "the server is no longer stopped"
+                )
+            )
+            return
 
         def report(record):
             self._observations.put(

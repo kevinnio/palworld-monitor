@@ -137,6 +137,23 @@ class ServerUpdateRequest:
 
 
 @dataclass(frozen=True)
+class ServerUpdateCheck:
+    """One finished build check, for the lifecycle thread to commit.
+
+    The check runs on its own timer thread; its result travels here so only
+    the lifecycle thread writes the status and publishes it, in the same order
+    every other committed change is announced. The fields are the check's
+    plain values, so this module stays free of application types.
+    """
+
+    installed_build: Optional[int] = None
+    latest_build: Optional[int] = None
+    check_failed: bool = False
+    verdict: str = "unknown"
+    download_bytes: Optional[int] = None
+
+
+@dataclass(frozen=True)
 class ServerUpdateProgress:
     """One progress record, from steamcmd's output or the staged download."""
 

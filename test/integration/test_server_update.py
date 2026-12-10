@@ -9,6 +9,7 @@ request pipeline.
 
 import json
 import queue
+import socket
 import sys
 import threading
 import time
@@ -21,7 +22,9 @@ from src.events import EventBus, Event
 from src.lifecycle.messages import (
     LifecycleState,
     ProcessIdentity,
+    ServerUpdateCheck,
     ServerUpdateCommand,
+    ServerUpdateRequest,
     StartCommand,
     StopCommand,
 )
@@ -107,6 +110,17 @@ def _update_info(supervisor):
     return supervisor.get_snapshot()["serverUpdate"]
 
 
+def _check_message(status):
+    """A finished build check as the lifecycle thread receives it."""
+    return ServerUpdateCheck(
+        installed_build=status.installed_build,
+        latest_build=status.latest_build,
+        check_failed=status.check_failed,
+        verdict=status.verdict,
+        download_bytes=status.download_bytes,
+    )
+
+
 def _argv_log(tmp_path):
     argv = tmp_path / "argv"
     return argv.read_text(encoding="utf-8") if argv.exists() else ""
@@ -167,7 +181,10 @@ class TestApplyingAnUpdate:
         wait_until(lambda: not _update_info(supervisor)["running"])
 
         argv = _argv_log(tmp_path)
-        assert f"+force_install_dir\n{tmp_path / 'steamapps' / 'common'}" in argv
+        # SteamCMD writes the app's files straight into this folder, so it is
+        # the one already holding PalServer.exe — not the `common` folder
+        # beside it, which would get a second copy of the server.
+        assert f"+force_install_dir\n{exe.parent}" in argv
 
     def test_a_failed_run_lands_on_an_explainable_state_and_retries_with_validate(
         self, update_env, tmp_path
@@ -337,19 +354,51 @@ class TestTheUpdateQueue:
     def test_a_detected_update_arms_the_queue_only_while_auto_update_is_on(
         self, update_env, settings
     ):
-        _runtime, supervisor, _client, _pm, _cwd = update_env
+        runtime, supervisor, _client, pm, _cwd = update_env
         available = ServerUpdateStatus(11823001, 12004871, verdict="update_available")
+        pm.launch_identity = ProcessIdentity(pid=5151, create_time=1.0)
+        assert runtime.submit_command(StartCommand()) is True
+        wait_until(lambda: supervisor.state == LifecycleState.RUNNING)
 
         settings.serverUpdate.autoUpdateOnStop = True
-        supervisor.set_server_update_status(available)
-        assert _update_info(supervisor)["queued"] is True
+        # The check lands on the lifecycle thread, like every other commit.
+        assert runtime.submit_observation(_check_message(available)) is True
+        wait_until(
+            lambda: _update_info(supervisor)["queued"] is True,
+            message="a detected update was never armed",
+        )
 
         # Turning the setting off afterwards does not disarm what armed.
         settings.serverUpdate.autoUpdateOnStop = False
-        supervisor.set_server_update_status(
-            ServerUpdateStatus(11823001, 12004871, verdict="up_to_date")
+        assert (
+            runtime.submit_observation(
+                _check_message(
+                    ServerUpdateStatus(11823001, 12004871, verdict="up_to_date")
+                )
+            )
+            is True
         )
+        wait_until(lambda: _update_info(supervisor)["verdict"] == "up_to_date")
         assert _update_info(supervisor)["queued"] is True
+
+    def test_a_check_without_a_configured_steamcmd_arms_nothing(
+        self, update_env, settings
+    ):
+        runtime, supervisor, _client, pm, _cwd = update_env
+        settings.serverUpdate.steamcmdPath = ""
+        settings.serverUpdate.autoUpdateOnStop = True
+        pm.launch_identity = ProcessIdentity(pid=5152, create_time=1.0)
+        assert runtime.submit_command(StartCommand()) is True
+        wait_until(lambda: supervisor.state == LifecycleState.RUNNING)
+
+        runtime.submit_observation(
+            _check_message(
+                ServerUpdateStatus(11823001, 12004871, verdict="update_available")
+            )
+        )
+        wait_until(lambda: _update_info(supervisor)["verdict"] == "update_available")
+        # An automatic update no steamcmd can run is never queued.
+        assert _update_info(supervisor)["queued"] is False
 
     def test_a_request_without_steamcmd_is_refused_with_a_reason(
         self, update_env, settings
@@ -363,53 +412,112 @@ class TestTheUpdateQueue:
         assert command.ok is False
         assert "steamcmdPath" in command.reason
 
+    def test_a_queued_update_is_not_launched_once_the_server_is_running(
+        self, update_env, tmp_path
+    ):
+        """The shared worker re-checks the state before it runs steamcmd."""
+        runtime, supervisor, _client, pm, _cwd = update_env
+        pm.launch_identity = ProcessIdentity(pid=6161, create_time=1.0)
+        assert runtime.submit_command(StartCommand()) is True
+        wait_until(lambda: supervisor.state == LifecycleState.RUNNING)
 
-class TestAutoStartRelease:
-    def _manager(self, settings, controller=None):
+        request = ServerUpdateRequest(
+            generation=supervisor.generation,
+            install_dir=str(tmp_path),
+            steamcmd_path=STANDIN,
+            validate=False,
+        )
+        runtime._process_requests.put(request)
+
+        wait_until(
+            lambda: "no longer stopped" in (_update_info(supervisor)["error"] or ""),
+            message="the skipped update never reported a reason",
+        )
+        assert not (tmp_path / "argv").exists()
+
+
+def _free_udp_port():
+    """A UDP port nothing is listening on, for a listener test to own."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.bind(("0.0.0.0", 0))
+        return probe.getsockname()[1]
+
+
+class TestAutoStartPortHold:
+    """The real listener on a port this test owns: not recorded no-op calls."""
+
+    def _manager(self, settings, controller):
         from src.auto_start import AutoStartManager
 
-        class Recording(AutoStartManager):
-            def __init__(self, *args, **kwargs):
-                super().__init__(*args, **kwargs)
-                self.stops = 0
-                self.rearms = 0
-
-            def stop_listen_thread(self, data=None):
-                self.stops += 1
-
-            def listen_palworld_access(self, data=None):
-                self.rearms += 1
-
         bus = EventBus()
-        manager = Recording(controller, bus, settings)
-        return manager, bus
+        return AutoStartManager(controller, bus, settings), bus
 
-    def test_the_queue_holds_the_game_port_and_it_re_arms_once_spent(self, settings):
-        manager, bus = self._manager(settings)
-        try:
-            bus.publish(Event.SERVER_UPDATE, {"queued": True, "running": False})
-            assert manager.stops == 1
-            assert manager.rearms == 0
+    def test_the_queue_holds_the_game_port_and_a_spent_queue_re_arms_it(self, settings):
+        settings.palserver.port = _free_udp_port()
 
-            bus.publish(Event.SERVER_UPDATE, {"queued": False, "running": True})
-            assert manager.stops == 2
-
-            bus.publish(Event.SERVER_UPDATE, {"queued": False, "running": False})
-            assert manager.stops == 2  # nothing to stop a second time
-        finally:
-            manager.close()
-
-    def test_a_spent_queue_re_arms_listening_when_the_server_is_stopped(self, settings):
         class _Controller:
             state = LifecycleState.STOPPED
 
-        manager, bus = self._manager(settings, controller=_Controller())
+        manager, bus = self._manager(settings, _Controller())
         try:
-            bus.publish(Event.SERVER_UPDATE, {"queued": True, "running": False})
-            bus.publish(Event.SERVER_UPDATE, {"queued": False, "running": False})
-            assert manager.rearms == 1
-            # The re-armed listener brings the server back on the next
-            # connection; the queue itself never starts it.
+            manager.listen_palworld_access()
+            wait_until(
+                lambda: manager.sock is not None, message="the listener never armed"
+            )
+            assert manager.sock.getsockname()[1] == settings.palserver.port
+
+            bus.publish(
+                Event.SERVER_UPDATE,
+                {"queued": True, "running": False, "revision": 1},
+            )
+            wait_until(
+                lambda: manager.sock is None,
+                message="the queue did not release the game port",
+            )
+
+            # Still released while the download runs.
+            bus.publish(
+                Event.SERVER_UPDATE,
+                {"queued": False, "running": True, "revision": 2},
+            )
+            assert manager.sock is None
+
+            # Spent: the server is down, so the listener arms again and holds
+            # the port the next connection is detected on.
+            bus.publish(
+                Event.SERVER_UPDATE,
+                {"queued": False, "running": False, "revision": 3},
+            )
+            wait_until(
+                lambda: manager.sock is not None,
+                message="a spent queue never re-armed the listener",
+            )
+            assert manager.sock.getsockname()[1] == settings.palserver.port
+        finally:
+            manager.close()
+
+    def test_an_older_update_event_cannot_re_arm_the_listener_mid_download(
+        self, settings
+    ):
+        settings.palserver.port = _free_udp_port()
+
+        class _Controller:
+            state = LifecycleState.STOPPED
+
+        manager, bus = self._manager(settings, _Controller())
+        try:
+            bus.publish(
+                Event.SERVER_UPDATE,
+                {"queued": False, "running": True, "revision": 10},
+            )
+            # An older commit landing late must be ignored: acting on it would
+            # bind the game port again while steamcmd is still downloading.
+            bus.publish(
+                Event.SERVER_UPDATE,
+                {"queued": False, "running": False, "revision": 9},
+            )
+            time.sleep(0.3)
+            assert manager.sock is None
         finally:
             manager.close()
 
@@ -431,6 +539,7 @@ class TestDashboardSurface:
 
     def test_update_available_renders_the_card_and_offers_the_button(self, settings):
         settings.serverUpdate.enabled = True
+        settings.serverUpdate.steamcmdPath = "/usr/bin/steamcmd"
         snapshot = {
             "revision": 1,
             "state": "STOPPED",
@@ -445,6 +554,7 @@ class TestDashboardSurface:
                 "latestBuild": 12004871,
                 "checkFailed": False,
                 "offerUpdate": True,
+                "steamcmdConfigured": True,
                 "queued": False,
                 "running": False,
                 "progress": None,
@@ -477,6 +587,81 @@ class TestDashboardSurface:
         assert "Checking for updates…" in html
         button_tag = html.split('id="updateServerBtn"', 1)[1].split(">", 1)[0]
         assert "display: none;" in button_tag
+
+    def test_an_update_is_not_offered_without_a_configured_steamcmd(self, settings):
+        """The default install must not advertise an action that can only refuse."""
+        settings.serverUpdate.enabled = True
+        settings.serverUpdate.steamcmdPath = ""
+        snapshot = {
+            "revision": 1,
+            "state": "STOPPED",
+            "playerData": "unknown",
+            "playerCount": 0,
+            "players": [],
+            "banned_players": [],
+            "serverUpdate": {
+                "enabled": True,
+                "verdict": "update_available",
+                "installedBuild": 11823001,
+                "latestBuild": 12004871,
+                "checkFailed": False,
+                "offerUpdate": True,
+                "steamcmdConfigured": False,
+                "queued": False,
+                "running": False,
+                "progress": None,
+                "error": None,
+            },
+        }
+        controller = type("C", (), {})()
+        controller.get_snapshot = lambda: snapshot
+        controller.can_sync_bans = False
+
+        html = (
+            self._login(self._server(controller, settings), settings)
+            .get("/")
+            .get_data(as_text=True)
+        )
+
+        button_tag = html.split('id="updateServerBtn"', 1)[1].split(">", 1)[0]
+        assert "display: none;" in button_tag
+
+    def test_start_is_not_offered_while_a_build_update_runs(self, settings):
+        settings.serverUpdate.enabled = True
+        settings.serverUpdate.steamcmdPath = "steamcmd"
+        snapshot = {
+            "revision": 1,
+            "state": "STOPPED",
+            "playerData": "unknown",
+            "playerCount": 0,
+            "players": [],
+            "banned_players": [],
+            "serverUpdate": {
+                "enabled": True,
+                "verdict": "update_available",
+                "installedBuild": 11823001,
+                "latestBuild": 12004871,
+                "checkFailed": False,
+                "offerUpdate": True,
+                "steamcmdConfigured": True,
+                "queued": False,
+                "running": True,
+                "progress": None,
+                "error": None,
+            },
+        }
+        controller = type("C", (), {})()
+        controller.get_snapshot = lambda: snapshot
+        controller.can_sync_bans = False
+
+        html = (
+            self._login(self._server(controller, settings), settings)
+            .get("/")
+            .get_data(as_text=True)
+        )
+
+        start_tag = html.split('id="onBtn"', 1)[1].split(">", 1)[0]
+        assert "display: none;" in start_tag
 
     def test_the_card_is_absent_when_the_feature_is_off(self, settings):
         settings.serverUpdate.enabled = False

@@ -44,6 +44,8 @@ class AutoStartManager:
         self.listen_thread = None
         self._lock = threading.Lock()
         self._subscribed = False
+        # The newest SERVER_UPDATE revision answered; an older one is stale.
+        self._last_update_revision = None
         self._subscribe()
 
     def _subscribe(self):
@@ -65,6 +67,18 @@ class AutoStartManager:
         # connecting player must not start the server mid-download. Once the
         # queue is spent and the server is down, listening arms again, and
         # auto-start brings the server back on the next connection.
+        #
+        # Events carry the committed revision. An older one arriving after a
+        # newer one is stale, and acting on it would re-arm the port while a
+        # download is still running; it is ignored.
+        revision = data.get("revision")
+        if revision is not None:
+            if (
+                self._last_update_revision is not None
+                and revision < self._last_update_revision
+            ):
+                return
+            self._last_update_revision = revision
         if data.get("queued") or data.get("running"):
             self.stop_listen_thread()
         elif (

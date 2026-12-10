@@ -19,6 +19,7 @@ from src.lifecycle.messages import (
     ProcessSnapshot,
     RosterPersistRequest,
     RosterSample,
+    ServerUpdateCheck,
     ServerUpdateCommand,
     ServerUpdateProgress,
     ServerUpdateResult,
@@ -645,3 +646,87 @@ class TestUpdateObservationsReturnWork:
         # matters is the transition itself.
         assert published[-1]["queued"] is False
         assert published[-1]["running"] is True
+
+
+class TestUpdateGuards:
+    """What a running update refuses: an adoption and a start over steamcmd."""
+
+    def _start_an_update(self, env, settings):
+        settings.serverUpdate.steamcmdPath = "steamcmd"
+        command = ServerUpdateCommand()
+        requests = env.supervisor.handle(command)
+        assert command.ok is True
+        assert len(requests) == 1
+        assert env.supervisor.get_snapshot()["serverUpdate"]["running"] is True
+        return requests[0]
+
+    def test_a_server_that_appears_mid_update_is_not_adopted(self, env, settings):
+        self._start_an_update(env, settings)
+        generation = env.supervisor.generation
+
+        outsider = ProcessIdentity(2002, 20.0)
+        env.pm.found = outsider
+        env.pm.alive.add(outsider.pid)
+        env.supervisor.handle(ProcessObservation(generation, env.pm.observe()))
+
+        # Adopting it would commit RUNNING, bump the generation and discard
+        # the whole download's progress; the state stays honestly STOPPED.
+        assert env.supervisor.state == LifecycleState.STOPPED
+        assert env.supervisor.generation == generation
+        assert env.pm.tracked_identity is None
+        assert events_of(env, Event.SERVER_STARTED) == []
+
+    def test_a_start_pressed_during_an_update_is_refused(self, env, settings):
+        self._start_an_update(env, settings)
+        generation = env.supervisor.generation
+
+        command = StartCommand()
+        requests = env.supervisor.handle(command)
+
+        assert command.result is False
+        assert requests == []  # no process scan, no launch
+        assert env.supervisor.state == LifecycleState.STOPPED
+        assert env.supervisor.generation == generation
+        assert env.pm.launch_calls == []
+
+    def test_a_start_accepted_before_an_update_is_not_launched_over_it(
+        self, env, settings
+    ):
+        """The scan a start is waiting on answers after an update began."""
+        command = StartCommand()
+        scan = env.supervisor.handle(command)
+        assert command.result is True
+        request = next(item for item in scan if isinstance(item, ProcessScanRequest))
+        generation = env.supervisor.generation
+
+        # Force the update flag on: an update must never be armed while
+        # STARTING, so this is the belt-and-braces path.
+        env.supervisor._update_running = True
+        env.supervisor.handle(
+            ProcessScanResult(
+                request.generation,
+                ProcessSnapshot(tracked=None, tracked_running=False, found=None),
+            )
+        )
+
+        assert env.supervisor.state == LifecycleState.STOPPED
+        assert env.supervisor.generation == generation + 1
+        assert env.pm.launch_calls == []
+
+    def test_a_finished_check_is_committed_on_handle(self, env, settings):
+        """The check result is a message, so only the lifecycle thread commits it."""
+        settings.serverUpdate.enabled = True
+        settings.serverUpdate.autoUpdateOnStop = False
+        check = ServerUpdateCheck(
+            installed_build=1, latest_build=2, verdict="update_available"
+        )
+
+        requests = env.supervisor.handle(check)
+
+        assert requests == []
+        info = env.supervisor.get_snapshot()["serverUpdate"]
+        assert info["verdict"] == "update_available"
+        assert info["installedBuild"] == 1
+        # Manual default: a detection alone never arms a download.
+        assert info["queued"] is False
+        assert info["running"] is False

@@ -20,6 +20,9 @@ Markers read from the working directory:
                       steamcmd looks like to the monitor
 ``stage-gate-update`` stage one chunk, block until ``release``, stage another,
                       then confirm — a stalled staged download
+``over-report-update``
+                      print a 100 % progress line, then fail: the monitor
+                      must never publish that 100 %
 ``silent-update``     exit 0 without printing anything
 """
 
@@ -93,6 +96,16 @@ def main():
             sys.stdout.flush()
         print("Success! App '2394010' fully installed.")
         return 0
+
+    if Path("over-report-update").exists():
+        # A line that claims the commit arrived, before the run fails.
+        print(
+            "Update state (0x61) downloading, progress: 100.00 "
+            "(5116137685 / 5116137685)"
+        )
+        sys.stdout.flush()
+        print("ERROR! Failed to install app '2394010' (No subscription)")
+        return 1
 
     if Path("stage-gate-update").exists():
         _stage(_install_dir(), [100_000])

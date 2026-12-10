@@ -642,6 +642,43 @@ class TestValidation:
             settings.validate_settings()  # no directory to check, no error
             assert settings.serverUpdate.installDir == ""
 
+    def test_automatic_updates_require_a_configured_steamcmd(self, tmp_path, caplog):
+        """An automatic update no steamcmd can run is refused, not queued."""
+        with temp_server_exe() as server_exe:
+            data = copy.deepcopy(REQUIRED_SETTINGS)
+            data["palserver"]["exePath"] = server_exe
+            data["serverUpdate"] = {"autoUpdateOnStop": True, "steamcmdPath": ""}
+            path = write_settings_yaml(tmp_path, data)
+            settings, _messages = read_file_as_settings(path, caplog)
+
+            with pytest.raises(
+                ValueError, match="autoUpdateOnStop requires serverUpdate.steamcmdPath"
+            ):
+                settings.validate_settings()
+
+            steamcmd = tmp_path / "steamcmd.sh"
+            steamcmd.write_text("")
+            data["serverUpdate"]["steamcmdPath"] = str(steamcmd)
+            path = write_settings_yaml(tmp_path, data)
+            settings, _messages = read_file_as_settings(path, caplog)
+            settings.validate_settings()
+
+    def test_a_disabled_feature_accepts_automatic_updates_without_steamcmd(
+        self, tmp_path, caplog
+    ):
+        with temp_server_exe() as server_exe:
+            data = copy.deepcopy(REQUIRED_SETTINGS)
+            data["palserver"]["exePath"] = server_exe
+            data["serverUpdate"] = {
+                "enabled": False,
+                "autoUpdateOnStop": True,
+                "steamcmdPath": "",
+            }
+            path = write_settings_yaml(tmp_path, data)
+            settings, _messages = read_file_as_settings(path, caplog)
+
+            settings.validate_settings()
+
     def test_an_empty_log_dir_is_rejected_instead_of_guessing_one(
         self, tmp_path, caplog
     ):

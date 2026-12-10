@@ -8,6 +8,14 @@ files. Applying an update runs ``steamcmd +app_update`` against the install
 directory — one code path for native, Steam-client and LinuxGSM installs —
 with progress parsed from steamcmd's own output.
 
+The install directory handed to ``+force_install_dir`` is the folder that
+already holds ``PalServer.exe``/``PalServer.sh``, never one of its parents:
+SteamCMD writes an app's files directly into that folder, which is why every
+Palworld guide's result is ``<dir>/PalServer.sh``. A Steam-client install
+therefore resolves to ``steamapps\\common\\PalServer`` (the exe's own folder; its
+parent would get a second copy of the server beside the live one) and a
+LinuxGSM instance to that instance's ``serverfiles`` folder.
+
 Nothing here raises: a failed check is an unknown build, never "up to date",
 the same convention ``RestClient.get_player_names()`` and the release check in
 ``src/update_check.py`` set.
@@ -64,6 +72,11 @@ SUCCESS_MARKERS = (
 # is broken. Named instead of pre-checked against free space.
 DISK_SPACE_CODES = ("0x202", "0x602", "0x606")
 
+# A download never reports this: 100 is the commit, which only steamcmd's
+# success line confirms. Both progress sources are held to it — the staged
+# folder, and a console line that claims to have finished early.
+MAX_DOWNLOAD_PERCENT = 99.9
+
 # The three verdicts a build check can produce, plus "unknown" for a check
 # that resolved nothing at all (never checked yet, or every source failed).
 VERDICT_UNKNOWN = "unknown"
@@ -72,8 +85,9 @@ VERDICT_UPDATE_AVAILABLE = "update_available"
 VERDICT_INSTALLED_UNKNOWN = "installed_unknown"
 
 APP_MANIFEST_NAME = f"appmanifest_{STEAM_APP_ID}.acf"
-# How far above the executable to look for a `steamapps` folder holding the
-# manifest (a Steam-client install nests the server two levels below it).
+# How far above an install folder (or the executable) to look for an
+# appmanifest: a Steam-client install nests the server two levels below the
+# `steamapps` folder that holds the manifest.
 _MANIFEST_WALK_UP_LEVELS = 6
 
 
@@ -288,26 +302,42 @@ def parse_steamcmd_transcript(text):
     return None
 
 
-def _run_steamcmd_info(command, timeout):
-    """Run a steamcmd session; return ``(returncode, stdout)``."""
-    completed = subprocess.run(
+def _run_steamcmd_info(command, timeout, on_process=None):
+    """Run a steamcmd session; return ``(returncode, stdout)``.
+
+    The child is handed to *on_process* before it can block on the network, so
+    a monitor that is shutting down ends it instead of waiting out *timeout*.
+    Its output is collected from a pipe rather than left to a timeout inside
+    ``subprocess.run``, which offers no handle to kill.
+    """
+    process = subprocess.Popen(
         command,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=timeout,
     )
-    return completed.returncode, completed.stdout
+    if on_process is not None:
+        on_process(process)
+    try:
+        output, _ = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        output, _ = process.communicate()
+        raise
+    return process.returncode, output
 
 
 def fetch_build_via_steamcmd(
-    steamcmd_path, run=None, timeout=STEAMCMD_INFO_TIMEOUT_SECONDS
+    steamcmd_path, run=None, timeout=STEAMCMD_INFO_TIMEOUT_SECONDS, on_process=None
 ):
     """The newest public build via a steamcmd ``app_info_print``, or None.
 
     A missing binary, a failed session or an unparseable transcript all
-    resolve to unknown; an empty *steamcmd_path* never reaches here.
+    resolve to unknown; an empty *steamcmd_path* never reaches here. *run*
+    replaces the session (tests); *on_process* is the hook a caller uses to
+    kill the session when it stops waiting for it.
     """
     executable = shutil.which(steamcmd_path) or steamcmd_path
     if not executable or not os.path.isfile(executable):
@@ -324,7 +354,12 @@ def fetch_build_via_steamcmd(
         "+quit",
     ]
     try:
-        returncode, output = (run or _run_steamcmd_info)(command, timeout=timeout)
+        if run is None:
+            returncode, output = _run_steamcmd_info(
+                command, timeout=timeout, on_process=on_process
+            )
+        else:
+            returncode, output = run(command, timeout=timeout)
     except Exception:
         logger.debug("steamcmd build lookup failed")
         return None
@@ -350,6 +385,35 @@ def _read_manifest_buildid(path):
     return None
 
 
+def _manifest_paths(folder):
+    """Every appmanifest path that could describe the install under *folder*.
+
+    The folder itself (a standalone SteamCMD install writes the manifest beside
+    the files it installs), a ``steamapps`` folder beneath it (SteamCMD's own
+    layout, and LinuxGSM's ``serverfiles``), and the ``steamapps`` folder an
+    ancestor may be — a Steam-client install keeps its manifest in
+    ``steamapps/``, two levels above ``steamapps/common/PalServer``. The walk
+    up stops at the filesystem root.
+    """
+    paths = []
+    if not folder:
+        return paths
+
+    def add(path):
+        if path not in paths:
+            paths.append(path)
+
+    current = os.path.abspath(folder)
+    for _ in range(_MANIFEST_WALK_UP_LEVELS + 1):
+        add(os.path.join(current, APP_MANIFEST_NAME))
+        add(os.path.join(current, "steamapps", APP_MANIFEST_NAME))
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    return paths
+
+
 def _manifest_candidates(exe_path, install_dir=None):
     """Where the appmanifest may live, closest to the server files first.
 
@@ -357,35 +421,25 @@ def _manifest_candidates(exe_path, install_dir=None):
     ``+force_install_dir`` names, so the appmanifest steamcmd writes there is
     the build that is installed, whatever the executable's own neighbourhood
     holds. After that come the roots
-    ``setup_wizard._palserver_install_roots()`` knows, each with a
-    ``steamapps`` folder beneath it (the LinuxGSM layout), and — for a
-    Steam-client install such as ``...\\steamapps\\common\\PalServer\\PalServer.exe``
-    — the ``steamapps`` folder found by walking up from the executable, which
-    is where the manifest sits two levels above the exe's own directory.
+    ``setup_wizard._palserver_install_roots()`` knows — the exe's own folder
+    and, under LinuxGSM, the instance's ``serverfiles`` — each searched by
+    ``_manifest_paths``, which is also what finds a Steam-client install's
+    manifest in the parent ``steamapps`` folder.
     """
     candidates = []
 
-    def add(path):
-        if path not in candidates:
-            candidates.append(path)
+    def add_many(paths):
+        for path in paths:
+            if path not in candidates:
+                candidates.append(path)
 
     configured = (install_dir or "").strip()
     if configured:
-        add(os.path.join(configured, APP_MANIFEST_NAME))
-        add(os.path.join(configured, "steamapps", APP_MANIFEST_NAME))
+        add_many(_manifest_paths(configured))
 
-    for root in _palserver_install_roots(exe_path):
-        add(os.path.join(root, APP_MANIFEST_NAME))
-        add(os.path.join(root, "steamapps", APP_MANIFEST_NAME))
-
-    folder = os.path.dirname(os.path.abspath(exe_path))
-    for _ in range(_MANIFEST_WALK_UP_LEVELS):
-        parent = os.path.dirname(folder)
-        if parent == folder:
-            break  # a filesystem root
-        folder = parent
-        if os.path.basename(folder) == "steamapps":
-            add(os.path.join(folder, APP_MANIFEST_NAME))
+    if exe_path:
+        for root in _palserver_install_roots(exe_path):
+            add_many(_manifest_paths(root))
     return candidates
 
 
@@ -427,6 +481,7 @@ def check_server_update(
     timeout=MIRROR_TIMEOUT_SECONDS,
     run=None,
     install_dir=None,
+    on_process=None,
 ):
     """One build check: the mirror first, steamcmd as the fallback.
 
@@ -434,13 +489,15 @@ def check_server_update(
     resolved no latest build, so the dashboard can say the check failed
     instead of claiming the server is up to date. *install_dir* is the
     configured install folder, so an update applied there reads back.
+    *on_process* hands the steamcmd session to the caller, which can end it
+    instead of waiting for the session's timeout.
     """
     payload = _fetch_mirror_payload(get=get, timeout=timeout)
     latest = parse_mirror_buildid(payload)
     download_bytes = parse_mirror_download_bytes(payload)
     check_failed = latest is None
     if latest is None and steamcmd_path and steamcmd_path.strip():
-        latest = fetch_build_via_steamcmd(steamcmd_path, run=run)
+        latest = fetch_build_via_steamcmd(steamcmd_path, run=run, on_process=on_process)
         check_failed = latest is None
         # A transcript is not a trustworthy place to read a download size.
         download_bytes = None
@@ -462,24 +519,21 @@ def check_server_update(
 def resolve_update_install_dir(exe_path, use_lgsm=False):
     """The folder ``+force_install_dir`` must point at: the one holding PalServer.
 
-    A Steam-client install lives in ``steamapps\\common\\PalServer``, so the
-    install directory is ``steamapps\\common``; a standalone install is its
-    own directory; under LinuxGSM it is the instance root the script lives
-    in, and steamcmd runs against the instance's own install dir.
+    SteamCMD writes an app's files directly into the ``+force_install_dir``
+    folder, so that folder is wherever ``PalServer.exe``/``PalServer.sh``
+    already is. A Steam-client install therefore resolves to the exe's own
+    folder (``steamapps\\common\\PalServer``), never the ``common`` folder
+    beside it, which would receive a second copy of the server; a standalone
+    SteamCMD install resolves to the folder holding the exe. Under LinuxGSM the
+    exe path is the instance's management script, and the game files it
+    installs live in that instance's ``serverfiles`` folder.
     """
-    exe_dir = os.path.dirname(os.path.abspath(exe_path)) if exe_path else ""
-    if use_lgsm:
-        return exe_dir
-    if exe_dir:
-        parent = os.path.dirname(exe_dir)
-        grandparent = os.path.dirname(parent)
-        if (
-            os.path.basename(exe_dir) == "PalServer"
-            and os.path.basename(parent) == "common"
-            and os.path.basename(grandparent) == "steamapps"
-        ):
-            return parent
-    return exe_dir
+    if not exe_path:
+        return ""
+    roots = _palserver_install_roots(os.path.abspath(exe_path))
+    # `_palserver_install_roots` models the same order: the exe's own folder
+    # first, the LinuxGSM instance's `serverfiles` second.
+    return roots[1] if use_lgsm else roots[0]
 
 
 def staged_download_path(install_dir):
@@ -519,20 +573,16 @@ def staged_download_bytes(path):
 
 
 def install_has_manifest(install_dir):
-    """Whether steamcmd already has an appmanifest in this install folder.
+    """Whether an appmanifest already describes this install folder.
 
     With one, an update transfers only changed chunks; without one, SteamCMD
-    installs the whole app.
+    installs the whole app. This is the same manifest search
+    ``read_installed_build`` uses, so an existing install is recognised however
+    its manifest is placed: beside the files (standalone), under the folder's
+    own ``steamapps`` (LinuxGSM's ``serverfiles``), or in the parent
+    ``steamapps`` (a Steam-client install).
     """
-    if not install_dir:
-        return False
-    return any(
-        os.path.isfile(candidate)
-        for candidate in (
-            os.path.join(install_dir, APP_MANIFEST_NAME),
-            os.path.join(install_dir, "steamapps", APP_MANIFEST_NAME),
-        )
-    )
+    return any(os.path.isfile(path) for path in _manifest_paths(install_dir))
 
 
 def resolve_download_total(install_dir, *, download_total=None, known_full_total=None):
@@ -569,7 +619,7 @@ def _staged_progress(path, total):
     if total:
         # 100 is the commit, which only steamcmd's success line confirms; a
         # staged folder that reaches the total stays one step short of it.
-        percent = round(min(done / total * 100.0, 99.9), 1)
+        percent = round(min(done / total * 100.0, MAX_DOWNLOAD_PERCENT), 1)
         return UpdateProgress(
             phase="downloading",
             percent=percent,
@@ -653,6 +703,11 @@ class _ProgressReporter:
         self.disk_code = None
 
     def publish(self, record):
+        # 100 is never published: only steamcmd's success line finishes an
+        # update, so a console line claiming to be done early stops one step
+        # short, the same cap the staged folder is held to.
+        if record.percent is not None:
+            record = replace(record, percent=min(record.percent, MAX_DOWNLOAD_PERCENT))
         record = replace(
             record, elapsed_seconds=round(time.monotonic() - self._started, 1)
         )
@@ -933,8 +988,14 @@ class ServerUpdateMonitor:
     One check shortly after startup, then every ``serverUpdate.checkInterval``
     seconds, on a daemon thread. ``request_check()`` wakes the loop early —
     after an applied update, so the card reflects the new build without
-    waiting out the interval.
+    waiting out the interval. ``stop()`` ends the loop, kills a steamcmd
+    session still in flight and joins the thread, so a check can neither run
+    to its timeout after the monitor closes nor report into a closed
+    controller.
     """
+
+    # How long stop() waits for the check thread once its child is killed.
+    JOIN_TIMEOUT_SECONDS = 5.0
 
     def __init__(self, settings, report, *, get=None, timeout=MIRROR_TIMEOUT_SECONDS):
         self._settings = settings
@@ -943,6 +1004,8 @@ class ServerUpdateMonitor:
         self._timeout = timeout
         self._stop = threading.Event()
         self._wake = threading.Event()
+        self._process = None
+        self._process_lock = threading.Lock()
         self.thread = None
 
     def start(self):
@@ -953,10 +1016,23 @@ class ServerUpdateMonitor:
         self.thread.start()
         return self.thread
 
-    def stop(self):
-        """Ask the polling loop to end; the thread is a daemon either way."""
+    def stop(self, *, timeout=None):
+        """End the loop, kill an in-flight check, and join its thread.
+
+        A build check can hold a steamcmd session open for
+        ``STEAMCMD_INFO_TIMEOUT_SECONDS``; leaving it would keep the app alive
+        past ``close()`` and let its report reach a controller that has already
+        closed. The child is killed first so the join returns.
+        """
         self._stop.set()
         self._wake.set()
+        self._kill_process()
+        thread = self.thread
+        if thread is None or thread is threading.current_thread():
+            return
+        thread.join(timeout=self.JOIN_TIMEOUT_SECONDS if timeout is None else timeout)
+        if thread.is_alive():
+            logger.warning("The PalServer build-check thread did not stop in time")
 
     def request_check(self):
         """Wake the loop so the next check runs now."""
@@ -969,13 +1045,39 @@ class ServerUpdateMonitor:
         return status
 
     def _check(self):
-        return check_server_update(
-            self._settings.palserver.exePath,
-            steamcmd_path=self._settings.serverUpdate.steamcmdPath,
-            get=self._get,
-            timeout=self._timeout,
-            install_dir=self._settings.serverUpdate.installDir,
-        )
+        try:
+            return check_server_update(
+                self._settings.palserver.exePath,
+                steamcmd_path=self._settings.serverUpdate.steamcmdPath,
+                get=self._get,
+                timeout=self._timeout,
+                install_dir=self._settings.serverUpdate.installDir,
+                on_process=self._adopt_process,
+            )
+        finally:
+            with self._process_lock:
+                self._process = None
+
+    def _adopt_process(self, process):
+        """Track the steamcmd session so ``stop()`` can end it.
+
+        A session spawned after ``stop()`` began is killed here: the stop flag
+        and the registration are read together, so either order ends the
+        child rather than leaving it running unwatched.
+        """
+        with self._process_lock:
+            self._process = process
+            stopping = self._stop.is_set()
+        if stopping:
+            with contextlib.suppress(OSError):
+                process.kill()
+
+    def _kill_process(self):
+        with self._process_lock:
+            process = self._process
+        if process is not None:
+            with contextlib.suppress(OSError):
+                process.kill()
 
     def _run(self):
         while not self._stop.is_set():
@@ -984,7 +1086,9 @@ class ServerUpdateMonitor:
             except Exception:
                 logger.exception("PalServer build check failed")
                 status = None
-            if status is not None:
+            # A check that finished after stop() began is not reported: the
+            # controller it would report to is closing or closed.
+            if status is not None and not self._stop.is_set():
                 try:
                     self._report(status)
                 except Exception:

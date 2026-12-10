@@ -120,7 +120,7 @@ keeps reading it and prints where to move it.
 | `updateCheck.enabled` | `--no-update-check` | Disable the startup check for a newer release |
 | `serverUpdate.enabled` | `--no-server-update` | Disable the PalServer build check and the update controls |
 | `serverUpdate.checkInterval` | — | Seconds between PalServer build checks on the background timer (default `21600`) |
-| `serverUpdate.autoUpdateOnStop` | — | Apply a detected update on the next stop instead of waiting for the Update server button (default `false`) |
+| `serverUpdate.autoUpdateOnStop` | — | Apply a detected update on the next stop instead of waiting for the Update server button (default `false`; requires `serverUpdate.steamcmdPath`) |
 | `serverUpdate.steamcmdPath` | — | steamcmd binary used as the build-check fallback and to apply updates (default: unset, which turns both off) |
 | `serverUpdate.installDir` | — | Folder holding the `PalServer` files that `+force_install_dir` names; empty derives it from `palserver.exePath`, a set value is used verbatim and must be an existing directory |
 | `security.sessionSecretKey` | — | Key that signs the web session cookie. Leave `null`: the app generates one and saves it to `session_secret.key` next to `settings.yaml` |

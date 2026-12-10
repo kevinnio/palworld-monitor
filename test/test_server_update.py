@@ -8,6 +8,7 @@ run under ``sys.executable``, so the tests work on every CI OS.
 
 import json
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -225,6 +226,20 @@ def _install_lgsm_layout(tmp_path):
     shutil.copy(
         FIXTURES / "appmanifest_2394010.acf",
         instance / "steamapps" / "appmanifest_2394010.acf",
+    )
+    return str(script)
+
+
+def _install_lgsm_serverfiles_layout(tmp_path):
+    """A real LGSM instance: the game files and manifest are under ``serverfiles``."""
+    instance = tmp_path / "pwserver"
+    instance.mkdir()
+    script = instance / "pwserver"
+    script.write_text("")
+    (instance / "serverfiles" / "steamapps").mkdir(parents=True)
+    shutil.copy(
+        FIXTURES / "appmanifest_2394010.acf",
+        instance / "serverfiles" / "steamapps" / "appmanifest_2394010.acf",
     )
     return str(script)
 
@@ -516,20 +531,69 @@ class TestStagedDownload:
 
 
 class TestInstallDirectory:
-    def test_a_steam_client_install_points_at_the_common_folder(self, tmp_path):
+    """The folder handed to ``+force_install_dir``: the one holding PalServer.
+
+    SteamCMD writes the app's files directly into that folder, so pointing at a
+    parent (the old behaviour for a Steam-client install) would put a second
+    copy of the server beside the live one.
+    """
+
+    def test_a_steam_client_install_points_at_the_exe_own_folder(self, tmp_path):
         exe = _install_steam_client_layout(tmp_path)
-        expected = str(tmp_path / "steamapps" / "common")
+        expected = str(tmp_path / "steamapps" / "common" / "PalServer")
         assert resolve_update_install_dir(exe) == expected
 
     def test_a_standalone_install_points_at_its_own_directory(self, tmp_path):
         exe = _install_standalone_layout(tmp_path)
         assert resolve_update_install_dir(exe) == str(tmp_path / "PalServer")
 
-    def test_an_lgsm_instance_points_at_the_instance_root(self, tmp_path):
-        script = _install_lgsm_layout(tmp_path)
+    def test_an_lgsm_instance_points_at_its_serverfiles_folder(self, tmp_path):
+        script = _install_lgsm_serverfiles_layout(tmp_path)
         assert resolve_update_install_dir(script, use_lgsm=True) == str(
-            tmp_path / "pwserver"
+            tmp_path / "pwserver" / "serverfiles"
         )
+
+    def test_an_empty_path_resolves_to_nothing(self):
+        assert resolve_update_install_dir("") == ""
+
+    def test_every_layout_recognises_its_existing_manifest(self, tmp_path):
+        """An existing install has a manifest the folder search can find.
+
+        A manifest that lives outside the resolved folder — the Steam-client
+        install's, in the parent ``steamapps`` — still marks the install as an
+        existing one, so the fresh-install total never becomes its progress
+        denominator.
+        """
+        steam_client = resolve_update_install_dir(
+            _install_steam_client_layout(tmp_path)
+        )
+        assert install_has_manifest(steam_client)
+        assert resolve_download_total(steam_client, known_full_total=10) is None
+
+        standalone_dir = tmp_path / "standalone"
+        standalone_dir.mkdir()
+        (standalone_dir / APP_MANIFEST_NAME).write_text(
+            '"buildid" "1"\n', encoding="utf-8"
+        )
+        assert install_has_manifest(str(standalone_dir))
+        assert resolve_download_total(str(standalone_dir), known_full_total=10) is None
+
+        lgsm_dir = tmp_path / "lgsm" / "pwserver"
+        (lgsm_dir / "serverfiles" / "steamapps").mkdir(parents=True)
+        (lgsm_dir / "serverfiles" / "steamapps" / APP_MANIFEST_NAME).write_text(
+            '"buildid" "1"\n', encoding="utf-8"
+        )
+        serverfiles = resolve_update_install_dir(
+            str(lgsm_dir / "pwserver"), use_lgsm=True
+        )
+        assert install_has_manifest(serverfiles)
+        assert resolve_download_total(serverfiles, known_full_total=10) is None
+
+    def test_a_folder_with_no_manifest_anywhere_is_a_fresh_install(self, tmp_path):
+        fresh = tmp_path / "fresh"
+        fresh.mkdir()
+        assert not install_has_manifest(str(fresh))
+        assert resolve_download_total(str(fresh), known_full_total=10) == 10
 
 
 # ----------------------------------------------------------------------
@@ -694,6 +758,25 @@ class TestRunServerUpdate:
         done.wait(timeout=10)
         assert done.is_set(), "the stalled run did not finish after release"
 
+    def test_a_console_line_claiming_100_percent_is_capped_and_the_failure_stands(
+        self, tmp_path, monkeypatch
+    ):
+        """100 is the commit, and only the success line may say it arrived."""
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "over-report-update").touch()
+        records = []
+        ok, error = run_server_update(
+            str(STEAMCMD_STANDIN),
+            str(tmp_path),
+            launcher=[sys.executable, str(STEAMCMD_STANDIN)],
+            progress=records.append,
+        )
+        assert ok is False
+        assert "code 1" in error
+        assert records, "the console line was never reported"
+        assert all(record.percent < 100 for record in records)
+        assert records[-1].percent == pytest.approx(99.9)
+
     def test_a_missing_binary_is_a_reported_failure(self, tmp_path):
         ok, error = run_server_update(
             "no-such-steamcmd",
@@ -778,3 +861,47 @@ class TestUpdateMonitor:
         finally:
             monitor.stop()
             monitor.thread.join(timeout=5)
+
+    def test_stop_ends_an_in_flight_check_and_joins_the_thread(
+        self, tmp_path, monkeypatch
+    ):
+        """A build check must not outlive the monitor or report after it."""
+        monkeypatch.chdir(tmp_path)
+        settings = _monitor_settings(check_interval=1)
+        settings.serverUpdate.steamcmdPath = str(STEAMCMD_STANDIN)
+        started = threading.Event()
+        children = []
+
+        def blocking_session(command, timeout, on_process=None):
+            # Stands in for a steamcmd app_info_print that waits on Steam.
+            process = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(60)"]
+            )
+            children.append(process)
+            if on_process is not None:
+                on_process(process)
+            started.set()
+            process.wait()
+            return 0, ""
+
+        monkeypatch.setattr("src.server_update._run_steamcmd_info", blocking_session)
+        reports = []
+        monitor = ServerUpdateMonitor(settings, reports.append, get=_get(boom=True))
+        try:
+            monitor.start()
+            assert started.wait(10), "the check never reached steamcmd"
+
+            began = time.monotonic()
+            monitor.stop()
+            assert time.monotonic() - began < 10, "stop() waited out the session"
+            assert not monitor.thread.is_alive()
+            # The session was killed, not abandoned, and its result was not
+            # reported into the closing controller.
+            assert children and children[0].poll() is not None
+            assert reports == []
+        finally:
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait()
+            monitor.stop()

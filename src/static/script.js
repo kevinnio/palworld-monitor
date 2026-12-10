@@ -127,8 +127,12 @@ function renderServerUpdate(info) {
 
     // The update is offered whenever a newer build is known — including an
     // unreadable installed build, which applying fixes — and never while one
-    // is queued or already running.
-    const offer = Boolean(info.offerUpdate) && !info.queued && !running;
+    // is queued, already running, or when no steamcmd is configured.
+    const offer =
+        Boolean(info.offerUpdate) &&
+        Boolean(info.steamcmdConfigured) &&
+        !info.queued &&
+        !running;
     setVisible('updateServerBtn', offer);
 }
 
@@ -169,7 +173,12 @@ function updateServerStatusUI(state) {
     // confirm: with player data unavailable there is nothing to count down to.
     setVisible('autoStopNotice', state === 'RUNNING' && latestSnapshot.playerData === 'ok');
     setVisible('offBtn', state === 'RUNNING');
-    setVisible('onBtn', state === 'STOPPED');
+    // A build update rewrites the server's files, so Start is not offered
+    // while one runs; the supervisor refuses that press anyway.
+    const updating = Boolean(
+        latestSnapshot.serverUpdate && latestSnapshot.serverUpdate.running
+    );
+    setVisible('onBtn', state === 'STOPPED' && !updating);
 }
 
 function updateLiveCounters() {

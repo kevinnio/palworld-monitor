@@ -35,6 +35,7 @@ from src.lifecycle.messages import (
     RosterPersistRequest,
     RosterSample,
     SaveRequest,
+    ServerUpdateCheck,
     ServerUpdateCommand,
     ServerUpdateProgress,
     ServerUpdateRequest,
@@ -171,6 +172,12 @@ class Supervisor:
             "latestBuild": status.latest_build,
             "checkFailed": status.check_failed,
             "offerUpdate": status.offer_update,
+            # A build update needs steamcmd, so the dashboard offers the
+            # action only when one is configured; the default install would
+            # otherwise advertise a press that can only be refused.
+            "steamcmdConfigured": bool(
+                (self._settings.serverUpdate.steamcmdPath or "").strip()
+            ),
             "queued": self._update_queued,
             "running": self._update_running,
             "progress": dict(self._update_progress) if self._update_progress else None,
@@ -181,13 +188,26 @@ class Supervisor:
     # PalServer build updates
     # ------------------------------------------------------------------
 
-    def set_server_update_status(self, status: ServerUpdateStatus):
-        """Record one build check and announce it, from the check's thread.
+    def _handle_server_update_check(self, check: ServerUpdateCheck) -> list:
+        """Commit one finished build check on the lifecycle thread.
+
+        The check itself runs on its own timer thread; its result arrives here
+        like every other change, so only this thread writes the status and
+        publishes it. That ordering is what stops an older payload from
+        landing after a newer one — a stale ``{queued:false, running:false}``
+        would re-arm the auto-start listener in the middle of a download.
 
         With `autoUpdateOnStop` on, a detected update arms the queue on its
         own: it fires the next time the server reaches STOPPED — or right away
         when the server is already stopped, which is the same moment of safety.
         """
+        status = ServerUpdateStatus(
+            installed_build=check.installed_build,
+            latest_build=check.latest_build,
+            check_failed=check.check_failed,
+            verdict=check.verdict,
+            download_bytes=check.download_bytes,
+        )
         arm = False
         with self._state_lock:
             changed = status != self._server_update_status
@@ -197,19 +217,24 @@ class Supervisor:
                 and status.verdict == VERDICT_UPDATE_AVAILABLE
                 and self._settings.serverUpdate.enabled
                 and self._settings.serverUpdate.autoUpdateOnStop
+                # An automatic update no steamcmd could run is not armed: the
+                # settings refuse that combination, and an armed queue here
+                # would only produce a download that must fail.
+                and bool((self._settings.serverUpdate.steamcmdPath or "").strip())
                 and not self._update_queued
                 and not self._update_running
             )
             if arm:
                 self._update_queued = True
         if not changed and not arm:
-            return
+            return []
         if arm:
             logging.info(
                 "A PalServer build update was detected and queued; it runs when "
                 "the server next stops (the queue does not survive a restart)"
             )
         self._publish_server_update()
+        return []
 
     def set_update_applied_listener(self, listener: Optional[Callable]):
         """Called (without the state lock) after an update was applied."""
@@ -360,13 +385,15 @@ class Supervisor:
         requests.extend(self._pending_update_requests())
         return requests
 
-    def _dispatch_item(self, item) -> list:
+    def _dispatch_item(self, item) -> list:  # noqa: PLR0911 - one branch per message
         if isinstance(item, StartCommand):
             return self._handle_start_command(item)
         if isinstance(item, StopCommand):
             return self._handle_stop_command(item)
         if isinstance(item, ServerUpdateCommand):
             return self._handle_server_update_command(item)
+        if isinstance(item, ServerUpdateCheck):
+            return self._handle_server_update_check(item)
         if isinstance(item, LaunchResult):
             return self._handle_launch_result(item)
         if isinstance(item, StopResult):
@@ -458,6 +485,16 @@ class Supervisor:
         with self._state_lock:
             if self._state != LifecycleState.STOPPED:
                 logging.warning("Palworld Server is already running or starting.")
+                command.result = False
+            elif self._update_running:
+                # SteamCMD is replacing the server's files. Accepting the
+                # start would bump the generation, discard every remaining
+                # progress record of the run, and put a STOPPED server through
+                # STARTING while the download is still writing to it.
+                logging.warning(
+                    "A start was requested while a build update is running; "
+                    "ignoring it until the download finishes"
+                )
                 command.result = False
             elif self._clock() - self.last_server_started_time < (
                 self.server_starting_cooldown
@@ -610,6 +647,12 @@ class Supervisor:
                 return []  # a start that has already been resolved
             if self._state != LifecycleState.STARTING:
                 return []
+            update_running = self._update_running
+        if update_running:
+            # The same guard as the start command: never launch over a download
+            # that is rewriting the server's files.
+            logging.warning("Not launching the server: a build update is running")
+            return self._commit_down()
         if result.snapshot.found is not None:
             logging.warning("A Palworld server is already running; adopting it.")
             self._adopt(result.snapshot.found)
@@ -634,6 +677,21 @@ class Supervisor:
         reconcile = False
         with self._state_lock:
             if self._state != LifecycleState.STOPPED:
+                return []
+            if self._update_running:
+                # SteamCMD is replacing the server's files. A PalServer that
+                # appeared now is someone else's — another manager, an LGSM
+                # cron, an administrator — and must not be adopted over the
+                # download: adopting it would commit RUNNING and bump the
+                # generation, so every remaining progress record of the run
+                # would be discarded. The state stays honestly STOPPED and
+                # detection keeps watching, so the server is adopted once the
+                # update has finished.
+                if snapshot.found is not None:
+                    logging.warning(
+                        "A Palworld server appeared while a build update is "
+                        "running; leaving it untracked until the update ends"
+                    )
                 return []
             if snapshot.tracked is not None:
                 if snapshot.found is not None and snapshot.found.matches(

@@ -5,6 +5,7 @@ import logging
 from src.banlist_manager import BanlistManager
 from src.events import EventBus
 from src.lifecycle.messages import (
+    ServerUpdateCheck,
     ServerUpdateCommand,
     StartCommand,
     StopCommand,
@@ -77,8 +78,21 @@ class PalWorldController:
         self._supervisor.set_update_applied_listener(monitor.request_check)
 
     def report_server_update_status(self, status):
-        """Record one build check from the poller's thread."""
-        self._supervisor.set_server_update_status(status)
+        """Hand one finished build check to the lifecycle thread.
+
+        The check runs on its own timer thread, but only the lifecycle thread
+        writes supervisor state and publishes it, so the result is submitted
+        like any other observation rather than applied here.
+        """
+        self._runtime.submit_observation(
+            ServerUpdateCheck(
+                installed_build=status.installed_build,
+                latest_build=status.latest_build,
+                check_failed=status.check_failed,
+                verdict=status.verdict,
+                download_bytes=status.download_bytes,
+            )
+        )
 
     def queue_server_update(self) -> ServerUpdateRequestResult:
         """Ask for the build update: now when stopped, queued otherwise."""
