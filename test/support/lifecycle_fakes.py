@@ -138,7 +138,13 @@ class FakeClient:
         self.entered = threading.Event()
         self.calls = 0
 
-    def get_player_names(self):
+    def get_player_names(self, *, expect_unavailable=False):
+        """Answer the roster, or ``None`` when the API did not.
+
+        ``expect_unavailable`` mirrors the production client: a caller that
+        knows the server cannot answer yet says so, so a failed call is never
+        mistaken for a fault.
+        """
         self.calls += 1
         self.entered.set()
         players = [list(player) for player in self.players]

@@ -1,5 +1,6 @@
 """Direct tests for synchronous supervisor message handling."""
 
+import logging
 import threading
 from types import SimpleNamespace
 
@@ -452,6 +453,121 @@ class TestSupervisor:
         assert env.supervisor.state == LifecycleState.RUNNING
         assert env.pm.launch_calls == []
         assert events_of(env, Event.SERVER_STOPPED) == []
+
+    def test_auto_stop_logs_the_stop_it_commits_once(self, env, settings, caplog):
+        """The auto-stop path says what it is doing, once, with its reason."""
+        settings.autoStop.enabled = True
+        settings.autoStop.stopDelay = 60
+        env.supervisor.poll_interval = 0.01
+        identity = start_running(env)
+        generation = env.supervisor.generation
+
+        env.clock.advance(31)  # past the startup guard
+        env.supervisor.handle(RosterSample(generation, identity, 1, []))
+        assert env.supervisor.state == LifecycleState.RUNNING
+
+        env.clock.advance(60)  # the stop delay elapses
+        env.supervisor.handle(RosterSample(generation, identity, 2, []))
+
+        with caplog.at_level(logging.INFO):
+            requests = env.supervisor.on_tick()
+
+        assert any(isinstance(request, StopRequest) for request in requests)
+        assert env.supervisor.state == LifecycleState.STOPPING
+        lines = [
+            record
+            for record in caplog.records
+            if "stop command received" in record.getMessage()
+        ]
+        assert len(lines) == 1
+        assert lines[0].levelno == logging.INFO
+        assert lines[0].getMessage() == (
+            "Palworld server stop command received: "
+            "auto-stop after 60s with an empty roster"
+        )
+
+        # Nothing left to tick can commit the same stop again.
+        env.supervisor.on_tick()
+        assert caplog.text.count("stop command received") == 1
+
+    def test_auto_stop_revalidation_logs_the_stop_it_commits(
+        self, env, settings, caplog
+    ):
+        """The stop the policy commits after a revalidation says the same thing."""
+        settings.autoStop.enabled = True
+        settings.autoStop.stopDelay = 60
+        env.supervisor.poll_interval = 0.01
+        identity = start_running(env)
+        generation = env.supervisor.generation
+
+        env.clock.advance(31)
+        env.supervisor.handle(RosterSample(generation, identity, 1, []))
+        env.clock.advance(60)
+
+        # The deadline passes without a fresh sample, so the policy asks for one.
+        assert not any(
+            isinstance(request, StopRequest) for request in env.supervisor.on_tick()
+        )
+        assert env.supervisor.state == LifecycleState.RUNNING
+
+        with caplog.at_level(logging.INFO):
+            env.supervisor.handle(RosterSample(generation, identity, 2, []))
+
+        assert env.supervisor.state == LifecycleState.STOPPING
+        lines = [
+            record
+            for record in caplog.records
+            if "stop command received" in record.getMessage()
+        ]
+        assert len(lines) == 1
+        assert lines[0].getMessage() == (
+            "Palworld server stop command received: "
+            "auto-stop after 60s with an empty roster"
+        )
+
+    def test_committed_transitions_are_logged_once_each_not_per_poll(self, env, caplog):
+        """Every committed state change is one INFO line, and polls add none."""
+        supervisor = env.supervisor
+        empty = ProcessSnapshot(tracked=None, tracked_running=False, found=None)
+
+        with caplog.at_level(logging.INFO):
+            scan = supervisor.handle(StartCommand())[0]
+            launch = supervisor.handle(ProcessScanResult(scan.generation, empty))[0]
+            identity = ProcessIdentity(2001, 20.0)
+            env.pm.set_known_identity(identity)
+            env.pm.alive.add(identity.pid)
+            env.pm.found = identity
+            supervisor.handle(LaunchResult(launch.generation, identity))
+
+            poll = next(
+                request
+                for request in supervisor.on_tick()
+                if isinstance(request, PollRequest)
+            )
+            supervisor.handle(RosterSample(poll.generation, identity, poll.seq, []))
+            # More polls of the same commit must not add transition lines.
+            for seq in range(2, 5):
+                supervisor.handle(RosterSample(poll.generation, identity, seq, []))
+
+            stop = supervisor.handle(StopCommand())[0]
+            supervisor.handle(StopResult(stop.generation, identity, True))
+
+        transitions = [
+            record.getMessage()
+            for record in caplog.records
+            if record.getMessage().startswith("Lifecycle transition:")
+        ]
+        assert transitions == [
+            "Lifecycle transition: STOPPED -> STARTING (generation 1)",
+            "Lifecycle transition: STARTING -> RUNNING",
+            "Lifecycle transition: RUNNING -> STOPPING",
+            "Lifecycle transition: STOPPING -> STOPPED (generation 2)",
+        ]
+        assert all(
+            record.levelno == logging.INFO
+            for record in caplog.records
+            if record.getMessage().startswith("Lifecycle transition:")
+        )
 
     def test_banlist_read_runs_outside_state_lock(self, env):
         import threading
