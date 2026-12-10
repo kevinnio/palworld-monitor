@@ -12,7 +12,10 @@ player-file writes in commit order.
 import contextlib
 import logging
 import queue
+import selectors
+import socket
 import threading
+import time
 
 from src.lifecycle.messages import (
     LaunchRequest,
@@ -72,9 +75,24 @@ class LifecycleRuntime:
         self._telemetry_requests: queue.Queue = queue.Queue()
         self._telemetry_enabled = telemetry_enabled
 
+        # The one auxiliary worker: telemetry, the one-shot release check, the
+        # periodic build check and optional housekeeping all share it, so a
+        # headless runtime starts no aux thread at all and a full install
+        # starts exactly one.
+        self._aux_wake = threading.Event()
+        self._startup_update_check = None
+        self._startup_check_done = False
+        self._server_update_monitor = None
+        self._housekeeping = None
+        self._housekeeping_interval = None
+        self._auto_start = None
+        self._detection_wake_send = None
+        self._detection_wake_recv = None
+
         self._closing = threading.Event()
         self._started = False
         self._start_lock = threading.Lock()
+        self._inline_lifecycle = False
         self._threads: dict[str, threading.Thread] = {}
         # The in-flight steamcmd process, so close() can end a stalled
         # download instead of waiting out its join budget.
@@ -85,8 +103,14 @@ class LifecycleRuntime:
         self.worker_join_timeout = _WORKER_JOIN_TIMEOUT
         self.process_worker_join_timeout = _PROCESS_WORKER_JOIN_TIMEOUT
 
-    def start(self):
-        """Start the lifecycle thread and workers. Idempotent."""
+    def start(self, inline_lifecycle=False):
+        """Start the workers. Idempotent.
+
+        With *inline_lifecycle* the caller's own thread runs the supervisor
+        loop through :meth:`run_lifecycle_until`; no ``palworld-lifecycle``
+        thread is spawned. The default keeps the threaded behavior tests and
+        standalone controllers rely on.
+        """
         with self._start_lock:
             if self._started:
                 return
@@ -107,33 +131,96 @@ class LifecycleRuntime:
                         requests.put(request)
 
             self._started = True
+            self._inline_lifecycle = bool(inline_lifecycle)
             self._closing.clear()
-            self._threads = {
-                "palworld-lifecycle": threading.Thread(
+            self._aux_wake.clear()
+            self._startup_check_done = False
+            self._threads = {}
+            if not self._inline_lifecycle:
+                self._threads["palworld-lifecycle"] = threading.Thread(
                     target=self._supervisor_loop,
                     name="palworld-lifecycle",
                     daemon=True,
-                ),
-                "palworld-detection": threading.Thread(
-                    target=self._detection_worker,
-                    name="palworld-detection",
-                    daemon=True,
-                ),
-                "palworld-poll": threading.Thread(
-                    target=self._poll_worker, name="palworld-poll", daemon=True
-                ),
-                "palworld-process": threading.Thread(
-                    target=self._process_worker, name="palworld-process", daemon=True
-                ),
-            }
-            if self._telemetry_enabled:
-                self._threads["palworld-telemetry"] = threading.Thread(
-                    target=self._telemetry_worker,
-                    name="palworld-telemetry",
-                    daemon=True,
                 )
+            self._threads["palworld-detection"] = threading.Thread(
+                target=self._detection_worker,
+                name="palworld-detection",
+                daemon=True,
+            )
+            self._threads["palworld-poll"] = threading.Thread(
+                target=self._poll_worker, name="palworld-poll", daemon=True
+            )
+            self._threads["palworld-process"] = threading.Thread(
+                target=self._process_worker, name="palworld-process", daemon=True
+            )
+            if self._aux_enabled():
+                self._add_aux_thread_locked()
             for thread in self._threads.values():
                 thread.start()
+
+    def set_startup_update_check(self, callback):
+        """Run *callback* once on the aux worker; ``None`` disables it."""
+        self._startup_update_check = callback
+        self._startup_check_done = False
+        self._ensure_aux_thread()
+
+    def set_server_update_monitor(self, monitor):
+        """Drive *monitor*'s periodic build checks on the aux worker."""
+        self._server_update_monitor = monitor
+        if monitor is not None:
+            monitor.attach_wake(self._aux_wake.set)
+        self._ensure_aux_thread()
+
+    def set_housekeeping(self, callback, interval_seconds):
+        """Run *callback* every *interval_seconds* on the aux worker."""
+        self._housekeeping = callback
+        self._housekeeping_interval = interval_seconds
+        self._ensure_aux_thread()
+
+    def set_auto_start_manager(self, manager):
+        """Fold the auto-start listener into the detection worker."""
+        self._auto_start = manager
+        if manager is not None:
+            manager.attach_runtime(self._wake_detection)
+
+    def _aux_enabled(self):
+        return bool(
+            self._telemetry_enabled
+            or self._server_update_monitor is not None
+            or self._startup_update_check is not None
+            or self._housekeeping is not None
+        )
+
+    def _add_aux_thread_locked(self):
+        if "palworld-aux" in self._threads:
+            return
+        self._threads["palworld-aux"] = threading.Thread(
+            target=self._aux_worker, name="palworld-aux", daemon=True
+        )
+
+    def _ensure_aux_thread(self):
+        """Start the aux worker, or wake it, when a task is registered late."""
+        with self._start_lock:
+            if not self._started or not self._aux_enabled():
+                return
+            if "palworld-aux" in self._threads:
+                self._aux_wake.set()
+                return
+            self._add_aux_thread_locked()
+            self._threads["palworld-aux"].start()
+
+    def run_lifecycle_until(self, stop_event, poll_callback=None):
+        """Run the supervisor loop on the calling thread until *stop_event*.
+
+        Returns True when this runtime owns the loop inline; False lets a
+        caller with a threaded controller keep parking instead.
+        """
+        if not self._started or not self._inline_lifecycle:
+            return False
+        self._supervisor_loop(
+            stop_event=stop_event, poll_callback=poll_callback, max_wait=0.5
+        )
+        return True
 
     def close(self):
         """Stop the workers and release process resources. Idempotent."""
@@ -145,8 +232,8 @@ class LifecycleRuntime:
             self._observations.put(_SHUTDOWN)
             for requests in (self._poll_requests, self._process_requests):
                 requests.put(_SHUTDOWN)
-            if self._telemetry_enabled:
-                self._telemetry_requests.put(_SHUTDOWN)
+            self._telemetry_requests.put(_SHUTDOWN)
+            self._aux_wake.set()
             threads = list(self._threads.items())
 
         # A download still in flight is ended, not waited out: the process is
@@ -154,6 +241,10 @@ class LifecycleRuntime:
         # itself ends a process that was spawned after this point, so killing
         # here covers both sides of the race and the join below returns.
         self._kill_update_process()
+        if self._server_update_monitor is not None:
+            stop_monitor = getattr(self._server_update_monitor, "stop", None)
+            if stop_monitor is not None:
+                stop_monitor()
 
         for name, thread in threads:
             if thread is threading.current_thread():
@@ -231,9 +322,18 @@ class LifecycleRuntime:
     # Lifecycle thread
     # ------------------------------------------------------------------
 
-    def _supervisor_loop(self):
+    def _supervisor_loop(self, stop_event=None, poll_callback=None, max_wait=None):
         while not self._closing.is_set():
+            if stop_event is not None and stop_event.is_set():
+                break
+            if poll_callback is not None and not poll_callback():
+                break
             timeout = self.supervisor.next_timeout()
+            if max_wait is not None:
+                # Bounded so a signal (or a dashboard check) is honoured even
+                # while no observation is due. Windows delivers console events
+                # on this same thread.
+                timeout = max_wait if timeout is None else min(timeout, max_wait)
             try:
                 item = self._observations.get(timeout=timeout)
             except queue.Empty:
@@ -260,6 +360,7 @@ class LifecycleRuntime:
             self._poll_requests.put(request)
         elif isinstance(request, TelemetryRequest):
             self._telemetry_requests.put(request)
+            self._aux_wake.set()
         elif isinstance(
             request,
             (
@@ -280,14 +381,110 @@ class LifecycleRuntime:
     # ------------------------------------------------------------------
 
     def _detection_worker(self):
-        while not self._closing.is_set():
+        """Observe the process and wait on the game port in the same thread.
+
+        A selector owns both waits: the periodic process observation and, when
+        auto-start is attached, the UDP game port plus the wake-up pair. No
+        auto-start thread and no fixed poll interval for the socket.
+        """
+        selector = selectors.DefaultSelector()
+        wake_read, wake_write = socket.socketpair()
+        wake_read.setblocking(False)
+        wake_write.setblocking(False)
+        self._detection_wake_recv = wake_read
+        self._detection_wake_send = wake_write
+        selector.register(wake_read, selectors.EVENT_READ, "wake")
+        registered_sock = None
+        next_observe_at = time.monotonic()
+        try:
+            while not self._closing.is_set():
+                auto = self._auto_start
+                registered_sock = self._sync_auto_start(selector, auto, registered_sock)
+                next_observe_at = self._detection_observation(next_observe_at)
+                timeout = self._detection_timeout(next_observe_at, auto)
+                try:
+                    events = selector.select(timeout)
+                except (KeyError, ValueError, OSError):
+                    continue
+                self._handle_detection_events(events, auto, wake_read)
+        finally:
+            if registered_sock is not None:
+                with contextlib.suppress(KeyError, ValueError, OSError):
+                    selector.unregister(registered_sock)
+            selector.close()
+            wake_read.close()
+            wake_write.close()
+            self._detection_wake_recv = None
+            self._detection_wake_send = None
+
+    @staticmethod
+    def _sync_auto_start(selector, auto, registered_sock):
+        """Register the armed game-port socket, or retry a failed bind."""
+        if auto is None:
+            return registered_sock
+        sock = auto.sock
+        if registered_sock is not None and registered_sock is not sock:
+            with contextlib.suppress(KeyError, ValueError, OSError):
+                selector.unregister(registered_sock)
+            registered_sock = None
+        if sock is not None and registered_sock is None:
             try:
-                generation = self.supervisor.generation
-                snapshot = self.process_manager.observe()
-                self._observations.put(ProcessObservation(generation, snapshot))
-            except Exception:
-                logging.exception("Process detection failed")
-            self._closing.wait(self._settings.palserver.pollingRate)
+                selector.register(sock, selectors.EVENT_READ, "udp")
+                registered_sock = sock
+            except (KeyError, ValueError, OSError):
+                registered_sock = None
+        if (
+            sock is None
+            and auto.bind_due(time.monotonic())
+            and not auto.open_palworld_port_socket()
+        ):
+            auto.note_bind_failure(time.monotonic())
+        return registered_sock
+
+    def _detection_observation(self, next_observe_at):
+        if time.monotonic() < next_observe_at:
+            return next_observe_at
+        try:
+            generation = self.supervisor.generation
+            snapshot = self.process_manager.observe()
+            self._observations.put(ProcessObservation(generation, snapshot))
+        except Exception:
+            logging.exception("Process detection failed")
+        return time.monotonic() + self._settings.palserver.pollingRate
+
+    @staticmethod
+    def _detection_timeout(next_observe_at, auto):
+        deadlines = [next_observe_at]
+        if auto is not None:
+            bind_at = auto.bind_due_at()
+            if bind_at is not None:
+                deadlines.append(bind_at)
+        return max(0.0, min(deadlines) - time.monotonic())
+
+    def _handle_detection_events(self, events, auto, wake_read):
+        for key, _mask in events:
+            if key.data == "wake":
+                self._drain_detection_wake(wake_read)
+            elif key.data == "udp" and auto is not None:
+                try:
+                    auto.handle_readable_socket()
+                except Exception:
+                    logging.exception("Auto-start packet handling failed")
+
+    def _wake_detection(self):
+        sock = self._detection_wake_send
+        if sock is not None:
+            with contextlib.suppress(OSError):
+                sock.send(b"\0")
+
+    @staticmethod
+    def _drain_detection_wake(sock):
+        while True:
+            try:
+                if not sock.recv(4096):
+                    return
+            except (BlockingIOError, OSError):
+                return
 
     def _poll_worker(self):
         while not self._closing.is_set():
@@ -465,18 +662,84 @@ class LifecycleRuntime:
         with contextlib.suppress(OSError):
             process.kill()
 
-    def _telemetry_worker(self):
+    def _aux_worker(self):
+        """The one background worker for slow, non-lifecycle work.
+
+        Telemetry, the startup release check, the periodic build check and
+        optional housekeeping share this thread. Telemetry requests wake it
+        immediately; the build check and housekeeping use their own deadlines.
+        It stays separate from ``palworld-poll``, so a blocked REST call here
+        never delays roster polling.
+        """
+        monitor = self._server_update_monitor
+        next_update_at = time.monotonic() if monitor is not None else None
+        next_housekeeping_at = None
+        if self._housekeeping is not None and self._housekeeping_interval:
+            next_housekeeping_at = time.monotonic() + self._housekeeping_interval
+
         while not self._closing.is_set():
-            request = self._telemetry_requests.get()
-            if request is _SHUTDOWN or self._closing.is_set():
-                break
+            if self._startup_update_check is not None and not self._startup_check_done:
+                self._startup_check_done = True
+                try:
+                    self._startup_update_check()
+                except Exception:
+                    logging.exception("The startup update check failed")
 
-            if request.generation != self.supervisor.generation:
-                continue
+            monitor = self._server_update_monitor
+            if monitor is not None and next_update_at is None:
+                next_update_at = time.monotonic()
+            if self._housekeeping is not None and next_housekeeping_at is None:
+                next_housekeeping_at = time.monotonic() + (
+                    self._housekeeping_interval or 1
+                )
 
-            sample = self._fetch_telemetry(request)
-            if sample is not None:
-                self._observations.put(sample)
+            now = time.monotonic()
+            if monitor is not None and (
+                monitor.check_requested() or now >= next_update_at
+            ):
+                try:
+                    monitor.run_one_check()
+                except Exception:
+                    logging.exception("PalServer build check failed")
+                next_update_at = time.monotonic() + monitor.next_check_delay()
+
+            if (
+                self._housekeeping is not None
+                and next_housekeeping_at is not None
+                and time.monotonic() >= next_housekeeping_at
+            ):
+                try:
+                    self._housekeeping()
+                except Exception:
+                    logging.exception("Lifecycle housekeeping failed")
+                next_housekeeping_at = time.monotonic() + (
+                    self._housekeeping_interval or 1
+                )
+
+            while True:
+                try:
+                    request = self._telemetry_requests.get_nowait()
+                except queue.Empty:
+                    break
+                if request is _SHUTDOWN or self._closing.is_set():
+                    return
+                self._run_telemetry(request)
+
+            deadlines = [
+                deadline
+                for deadline in (next_update_at, next_housekeeping_at)
+                if deadline is not None
+            ]
+            timeout = max(0.0, min(deadlines) - time.monotonic()) if deadlines else None
+            self._aux_wake.wait(timeout=timeout)
+            self._aux_wake.clear()
+
+    def _run_telemetry(self, request):
+        if request.generation != self.supervisor.generation:
+            return
+        sample = self._fetch_telemetry(request)
+        if sample is not None:
+            self._observations.put(sample)
 
     def _fetch_telemetry(self, request):
         version = None

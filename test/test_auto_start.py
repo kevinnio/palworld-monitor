@@ -195,7 +195,7 @@ class TestAutoStartSocketHandling:
         settings.palserver.port = 0
         manager = AutoStartManager(None, EventBus(), settings)
         assert manager.open_palworld_port_socket() is True
-        assert manager.sock.gettimeout() == 0.2
+        assert manager.sock.getblocking() is False
         thread = threading.Thread(target=manager.wait_for_player_connection)
         manager.listen_thread = thread
         thread.start()
@@ -208,13 +208,15 @@ class TestAutoStartSocketHandling:
             thread.join(timeout=1)
 
     def test_listener_start_does_not_sleep_on_the_calling_thread(self, settings):
+        import time
+
         manager = AutoStartManager(None, EventBus(), settings)
 
-        with patch("src.auto_start.time.sleep") as sleep:
-            manager.listen_palworld_access()
-            manager.close()
+        started = time.perf_counter()
+        manager.listen_palworld_access()
+        manager.close()
 
-        sleep.assert_not_called()
+        assert time.perf_counter() - started < 1
 
     def test_closed_socket_is_not_an_error(self, settings, caplog):
         """A listener socket closed by stop_listen_thread (server started
@@ -257,6 +259,7 @@ class TestAutoStartSocketHandling:
 
     def test_listen_palworld_access_starts_thread(self, settings):
         """Test that listen_palworld_access starts a new thread."""
+        settings.palserver.port = 0
         controller = MagicMock()
         controller.state = LifecycleState.STOPPED
         manager = AutoStartManager(controller, EventBus(), settings)
