@@ -87,6 +87,7 @@ class Supervisor:
         self._server_version: Optional[str] = None
         self._server_name: Optional[str] = None
         self._uptime_seconds: Optional[int] = None
+        self._uptime_sampled_at: Optional[float] = None
 
     # ------------------------------------------------------------------
     # Public read access
@@ -113,6 +114,17 @@ class Supervisor:
 
         return max(0, round(self._auto_stop.deadline - self._clock()))
 
+    def _uptime_seconds_locked(self) -> Optional[int]:
+        """Uptime as of this read, from the last sample and its age."""
+        if self._uptime_seconds is None:
+            return None
+        if self._uptime_sampled_at is None:
+            return self._uptime_seconds
+
+        return self._uptime_seconds + max(
+            0, int(self._clock() - self._uptime_sampled_at)
+        )
+
     def get_snapshot(self) -> dict:
         """Lifecycle, roster and telemetry read together, plus the ban file.
 
@@ -122,6 +134,11 @@ class Supervisor:
         write. The values below are read under the state lock, so lifecycle and
         roster agree with each other; `banned_players` is the file as it was just
         before that read.
+
+        Telemetry is fetched on its own slower cadence, so uptime and the
+        auto-stop countdown are stated as of this read rather than as of their
+        last sample: a snapshot is allowed to be at most as old as it is read,
+        and a reader that re-bases on it cannot move a live counter backwards.
         """
         banned_players = list(self.banlist_manager.get_banned_players())
         with self._state_lock:
@@ -134,7 +151,7 @@ class Supervisor:
                 "banned_players": banned_players,
                 "palServerName": self._server_name,
                 "palServerVersion": self._server_version,
-                "uptimeSeconds": self._uptime_seconds,
+                "uptimeSeconds": self._uptime_seconds_locked(),
                 "autoStopRemainingSeconds": self._auto_stop_remaining_locked(),
             }
 
@@ -510,7 +527,13 @@ class Supervisor:
 
             self._server_version = version
             self._server_name = server_name
-            self._uptime_seconds = sample.uptime_seconds
+            if sample.uptime_seconds != self._uptime_seconds:
+                self._uptime_seconds = sample.uptime_seconds
+                # The age of an unchanged sample keeps counting from the moment
+                # it was taken; only a new value starts a new sample.
+                self._uptime_sampled_at = (
+                    self._clock() if sample.uptime_seconds is not None else None
+                )
         self._publish_status(LifecycleState.RUNNING, request.generation)
         return []
 
@@ -627,6 +650,7 @@ class Supervisor:
             self._server_version = None
             self._server_name = None
             self._uptime_seconds = None
+            self._uptime_sampled_at = None
             self._telemetry_due_at = (
                 self.last_server_started_time if self._telemetry_enabled else None
             )
@@ -661,6 +685,7 @@ class Supervisor:
             self._server_version = None
             self._server_name = None
             self._uptime_seconds = None
+            self._uptime_sampled_at = None
             self._telemetry_due_at = None
             generation = self._generation
 
