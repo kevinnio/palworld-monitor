@@ -7,12 +7,14 @@ notice, and a failed request keeps the last notice the worker published. Exactly
 one request to the public releases API per check, with no identifiers and no
 telemetry.
 
-A notice carries the release notes as plain text, so the dashboard can show what
-changed without fetching anything itself. Publishing is silent unless the notice
-appears or points at a different release tag.
+A notice carries the release notes as a light list of blocks — headings, list
+items and text lines — parsed once here, so the dashboard can show what changed
+without fetching anything itself and without a markdown renderer. Publishing is
+silent unless the notice appears or points at a different release tag.
 """
 
 import logging
+import re
 import threading
 from dataclasses import dataclass
 from urllib.parse import quote
@@ -35,6 +37,38 @@ NOTES_TRUNCATED_MARKER = "\n\n… (release notes truncated)"
 # check still waiting on its HTTP timeout cannot hold shutdown.
 DEFAULT_CLOSE_TIMEOUT_SECONDS = 2.0
 
+# The block kinds a release body is reduced to. A light subset of markdown is
+# recognised; everything else stays literal text, and nothing here builds markup.
+NOTE_HEADING = "heading"
+NOTE_ITEM = "item"
+NOTE_TEXT = "text"
+
+_HEADING = re.compile(r"#{1,3}[ \t]+(\S.*)")
+_ITEM = re.compile(r"[*+-][ \t]+(\S.*)")
+_FENCE = "```"
+# Inline markers are dropped, never turned into markup: bold and italic markers
+# pair up around text, an inline-code span loses its backticks, and a link keeps
+# its label. An image (`![alt](src)`) is deliberately not a link and stays as is.
+_INLINE_LINK = re.compile(r"(?<!!)\[([^\]]*)\]\(([^)]*)\)")
+_INLINE_CODE = re.compile(r"`([^`\n]+)`")
+_INLINE_BOLD_STAR = re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*")
+_INLINE_ITALIC_STAR = re.compile(r"(?<!\*)\*(?=\S)([^*\n]+?)(?<=\S)\*(?!\*)")
+_INLINE_BOLD_UNDERSCORE = re.compile(r"(?<![\w])__(?=\S)(.+?)(?<=\S)__(?![\w])")
+_INLINE_ITALIC_UNDERSCORE = re.compile(r"(?<![\w])_(?=\S)([^_\n]+?)(?<=\S)_(?![\w])")
+
+
+@dataclass(frozen=True)
+class NoteBlock:
+    """One line of release notes, reduced to what a dashboard draws.
+
+    ``kind`` is one of ``heading``, ``item`` or ``text``; consecutive ``item``
+    blocks belong to one list, and a ``text`` block may hold several lines from
+    a fenced code block. ``text`` is plain text: no markup ever comes out of it.
+    """
+
+    kind: str
+    text: str
+
 
 @dataclass(frozen=True)
 class LatestRelease:
@@ -47,12 +81,16 @@ class LatestRelease:
 
 @dataclass(frozen=True)
 class UpdateNotice:
-    """A newer release, with the running version, where to get it, and notes."""
+    """A newer release, with the running version, where to get it, and notes.
+
+    ``notes`` are parsed blocks, not the release body: the raw text is bounded
+    and reduced in `parse_release_notes()` and never travels further.
+    """
 
     current: str
     latest: str
     url: str
-    notes: str = ""
+    notes: tuple[NoteBlock, ...] = ()
 
 
 def releases_url(repo: str) -> str:
@@ -81,6 +119,72 @@ def release_notes(body) -> str:
     if boundary > 0:
         cut = cut[:boundary]
     return cut.rstrip() + NOTES_TRUNCATED_MARKER
+
+
+def _inline_notes_text(text: str) -> str:
+    """*text* with inline markdown markers reduced to the words they wrap.
+
+    Nothing is turned into markup: bold, italic and inline-code markers are
+    dropped, a link keeps its label, and a bare URL stays text. A link is only
+    recognised when its `[` is not part of an image (`![alt](src)`).
+    """
+    text = _INLINE_LINK.sub(r"\1", text)
+    text = _INLINE_CODE.sub(r"\1", text)
+    text = _INLINE_BOLD_STAR.sub(r"\1", text)
+    text = _INLINE_ITALIC_STAR.sub(r"\1", text)
+    text = _INLINE_BOLD_UNDERSCORE.sub(r"\1", text)
+    text = _INLINE_ITALIC_UNDERSCORE.sub(r"\1", text)
+    return text
+
+
+def parse_release_notes(notes) -> tuple[NoteBlock, ...]:
+    """The release body as blocks a dashboard draws, without a markdown engine.
+
+    Recognised: ``#``/``##``/``###`` headings, ``*``/``-``/``+`` list items, and
+    triple-backtick fenced code. Every other non-blank line is a text block, and
+    blank lines only separate blocks. Anything unrecognised — tables, images,
+    HTML tags — stays literal text; no block ever carries markup.
+    """
+    if not isinstance(notes, str):
+        return ()
+    text = notes.replace("\r\n", "\n").replace("\r", "\n")
+
+    blocks: list[NoteBlock] = []
+    code_lines: list[str] = []
+    fenced = False
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if stripped.startswith(_FENCE):
+            if fenced:
+                _append_code_block(blocks, code_lines)
+                code_lines = []
+            fenced = not fenced
+            continue
+        if fenced:
+            code_lines.append(line.rstrip())
+            continue
+        if not stripped:
+            continue
+        heading = _HEADING.match(line)
+        if heading:
+            blocks.append(NoteBlock(NOTE_HEADING, _inline_notes_text(heading[1])))
+            continue
+        item = _ITEM.match(line)
+        if item:
+            blocks.append(NoteBlock(NOTE_ITEM, _inline_notes_text(item[1])))
+            continue
+        blocks.append(NoteBlock(NOTE_TEXT, _inline_notes_text(stripped)))
+    if fenced:
+        # An unterminated fence reads to the end of the body as code.
+        _append_code_block(blocks, code_lines)
+    return tuple(blocks)
+
+
+def _append_code_block(blocks: list[NoteBlock], lines: list[str]) -> None:
+    """Keep a fenced block's lines as one literal text block, fence removed."""
+    body = "\n".join(lines)
+    if body.strip():
+        blocks.append(NoteBlock(NOTE_TEXT, body))
 
 
 def github_release_url(url):
@@ -184,7 +288,7 @@ def check_for_update(
         current=current,
         latest=release.tag,
         url=release.url,
-        notes=release.notes,
+        notes=parse_release_notes(release.notes),
     )
 
 

@@ -13,8 +13,13 @@ from src.update_check import (
     MAX_NOTES_CHARS,
     NOTES_TRUNCATED_MARKER,
     RELEASES_API_TIMEOUT_SECONDS,
+    NOTE_HEADING,
+    NOTE_ITEM,
+    NOTE_TEXT,
+    NoteBlock,
     UpdateCheckWorker,
     UpdateNotice,
+    parse_release_notes,
     release_notes,
     check_for_update,
     fetch_latest_release,
@@ -64,7 +69,7 @@ def notice(latest="v0.6.0", notes=""):
         current="v0.5.0",
         latest=latest,
         url=f"https://github.com/kevinnio/palworld-monitor/releases/tag/{latest}",
-        notes=notes,
+        notes=parse_release_notes(notes),
     )
 
 
@@ -147,6 +152,120 @@ class TestReleaseNotes:
         notes = release_notes("x" * (MAX_NOTES_CHARS * 2))
         assert notes.endswith(NOTES_TRUNCATED_MARKER)
         assert len(notes) <= MAX_NOTES_CHARS + len(NOTES_TRUNCATED_MARKER)
+
+
+class TestParseReleaseNotes:
+    """The light markdown subset, reduced to blocks; nothing becomes markup."""
+
+    def kinds(self, notes):
+        return [block.kind for block in parse_release_notes(notes)]
+
+    @pytest.mark.parametrize("line", ["# Top", "## Middle", "### Small"])
+    def test_headings_keep_their_text_as_a_heading_block(self, line):
+        assert parse_release_notes(line) == (
+            NoteBlock(NOTE_HEADING, line.split(" ", 1)[1]),
+        )
+
+    def test_a_heading_needs_a_space_after_the_hashes(self):
+        assert parse_release_notes("###not a heading") == (
+            NoteBlock(NOTE_TEXT, "###not a heading"),
+        )
+
+    @pytest.mark.parametrize("marker", ["*", "-", "+"])
+    def test_item_markers_become_item_blocks(self, marker):
+        assert parse_release_notes(f"{marker} one\n{marker} two") == (
+            NoteBlock(NOTE_ITEM, "one"),
+            NoteBlock(NOTE_ITEM, "two"),
+        )
+
+    def test_consecutive_items_stay_consecutive_blocks(self):
+        blocks = parse_release_notes("Highlights:\n- one\n- two\n\n- three")
+        assert blocks == (
+            NoteBlock(NOTE_TEXT, "Highlights:"),
+            NoteBlock(NOTE_ITEM, "one"),
+            NoteBlock(NOTE_ITEM, "two"),
+            NoteBlock(NOTE_ITEM, "three"),
+        )
+
+    def test_ordinary_lines_are_one_text_block_each(self):
+        assert parse_release_notes("one\ntwo\n\nthree") == (
+            NoteBlock(NOTE_TEXT, "one"),
+            NoteBlock(NOTE_TEXT, "two"),
+            NoteBlock(NOTE_TEXT, "three"),
+        )
+
+    def test_a_fenced_block_keeps_its_lines_without_the_fence(self):
+        notes = "```\nfirst\n  second\n\nfourth\n```"
+        assert parse_release_notes(notes) == (
+            NoteBlock(NOTE_TEXT, "first\n  second\n\nfourth"),
+        )
+
+    def test_an_unterminated_fence_runs_to_the_end(self):
+        assert parse_release_notes("```\nstill code") == (
+            NoteBlock(NOTE_TEXT, "still code"),
+        )
+
+    def test_inline_markers_are_dropped(self):
+        assert parse_release_notes("**bold** and *italic* and `code`") == (
+            NoteBlock(NOTE_TEXT, "bold and italic and code"),
+        )
+
+    def test_underscore_markers_are_dropped_around_words(self):
+        assert parse_release_notes("__bold__ and _italic_") == (
+            NoteBlock(NOTE_TEXT, "bold and italic"),
+        )
+
+    def test_underscores_inside_a_word_are_text(self):
+        assert parse_release_notes("a snake_case_name stays") == (
+            NoteBlock(NOTE_TEXT, "a snake_case_name stays"),
+        )
+
+    def test_a_link_keeps_its_label(self):
+        assert parse_release_notes("see [the notes](https://example.com/x)") == (
+            NoteBlock(NOTE_TEXT, "see the notes"),
+        )
+
+    def test_a_bare_url_stays_text(self):
+        assert parse_release_notes("https://example.com/release") == (
+            NoteBlock(NOTE_TEXT, "https://example.com/release"),
+        )
+
+    def test_a_table_stays_literal_text(self):
+        assert parse_release_notes("| a | b |\n| - | - |") == (
+            NoteBlock(NOTE_TEXT, "| a | b |"),
+            NoteBlock(NOTE_TEXT, "| - | - |"),
+        )
+
+    def test_an_html_tag_stays_literal_text(self):
+        assert parse_release_notes("<b>not bold</b>") == (
+            NoteBlock(NOTE_TEXT, "<b>not bold</b>"),
+        )
+
+    def test_an_image_stays_literal_text(self):
+        assert parse_release_notes("![alt](image.png)") == (
+            NoteBlock(NOTE_TEXT, "![alt](image.png)"),
+        )
+
+    def test_a_script_tag_is_text(self):
+        assert parse_release_notes("<script>alert(1)</script>") == (
+            NoteBlock(NOTE_TEXT, "<script>alert(1)</script>"),
+        )
+
+    @pytest.mark.parametrize("body", ["", "   ", "\n\n\n", None])
+    def test_an_empty_body_has_no_blocks(self, body):
+        assert parse_release_notes(body) == ()
+
+    def test_a_long_line_is_kept_whole(self):
+        line = "x" * 5000
+        assert parse_release_notes(line) == (NoteBlock(NOTE_TEXT, line),)
+
+    def test_the_block_kinds_are_the_documented_ones(self):
+        blocks = parse_release_notes("# head\n- item\nplain")
+        assert {block.kind for block in blocks} == {
+            NOTE_HEADING,
+            NOTE_ITEM,
+            NOTE_TEXT,
+        }
 
 
 class TestGithubReleaseUrl:
@@ -267,7 +386,7 @@ class TestCheckForUpdate:
             current="v0.5.0",
             latest="v0.6.0",
             url=release_json("v0.6.0")["html_url"],
-            notes="Fixes and polish",
+            notes=(NoteBlock(NOTE_TEXT, "Fixes and polish"),),
         )
 
     @pytest.mark.parametrize("latest", ["v0.5.0", "v0.4.0"])

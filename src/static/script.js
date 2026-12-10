@@ -156,14 +156,47 @@ function buildMonitorReleaseLink(href) {
     return link;
 }
 
+function noteBlocks(notes) {
+    return Array.isArray(notes) ? notes.filter(block => block && typeof block === 'object') : [];
+}
+
+// Blocks come parsed from the server, so a page loaded later and a page updated
+// over SSE draw the same thing. Every string is set with textContent: release
+// notes are someone else's text and never become markup.
+function appendNoteBlocks(container, notes) {
+    let list = null;
+    for (const block of notes) {
+        const text = typeof block.text === 'string' ? block.text : '';
+        if (block.kind === 'item') {
+            if (!list) {
+                list = document.createElement('ul');
+                list.className = 'monitor-update-notes-list';
+                container.appendChild(list);
+            }
+            const item = document.createElement('li');
+            item.textContent = text;
+            list.appendChild(item);
+            continue;
+        }
+        list = null;
+        const line = document.createElement('p');
+        line.className = block.kind === 'heading'
+            ? 'monitor-update-notes-heading'
+            : 'monitor-update-notes-line';
+        line.textContent = text;
+        container.appendChild(line);
+    }
+}
+
 function buildMonitorNotes(notes) {
     const details = document.createElement('details');
     details.className = 'monitor-update-notes';
+    details.dataset.notes = JSON.stringify(notes);
     const summary = document.createElement('summary');
     summary.textContent = "What's new";
-    const body = document.createElement('p');
+    const body = document.createElement('div');
     body.className = 'monitor-update-notes-text';
-    body.textContent = notes;
+    appendNoteBlocks(body, notes);
     details.append(summary, body);
     return details;
 }
@@ -190,8 +223,8 @@ function buildMonitorUpdateCard(info) {
     const href = monitorReleaseUrl(info.url);
     if (href) card.appendChild(buildMonitorReleaseLink(href));
 
-    const notes = typeof info.notes === 'string' ? info.notes : '';
-    if (notes) card.appendChild(buildMonitorNotes(notes));
+    const notes = noteBlocks(info.notes);
+    if (notes.length) card.appendChild(buildMonitorNotes(notes));
     return card;
 }
 
@@ -228,15 +261,22 @@ function renderMonitorUpdate(info) {
         link.href = href;
     }
 
-    const notes = typeof info.notes === 'string' ? info.notes : '';
+    const notes = noteBlocks(info.notes);
     let details = card.querySelector('.monitor-update-notes');
-    if (!notes) {
+    if (!notes.length) {
         if (details) details.remove();
     } else if (!details) {
         card.appendChild(buildMonitorNotes(notes));
     } else {
-        const body = details.querySelector('.monitor-update-notes-text');
-        if (body && body.textContent !== notes) body.textContent = notes;
+        const key = JSON.stringify(notes);
+        if (details.dataset.notes !== key) {
+            details.dataset.notes = key;
+            const body = details.querySelector('.monitor-update-notes-text');
+            if (body) {
+                body.replaceChildren();
+                appendNoteBlocks(body, notes);
+            }
+        }
     }
 }
 

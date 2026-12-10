@@ -8,7 +8,7 @@ when it arrives, and the card the dashboard renders from it.
 import json
 import queue as queue_module
 
-from src.update_check import UpdateNotice
+from src.update_check import NOTE_TEXT, UpdateNotice, parse_release_notes
 
 RELEASE_URL = "https://github.com/kevinnio/palworld-monitor/releases/tag/v0.7.0"
 
@@ -18,7 +18,7 @@ def notice(**overrides):
         "current": "v0.5.0",
         "latest": "v0.7.0",
         "url": RELEASE_URL,
-        "notes": "Fixes\nPolish",
+        "notes": parse_release_notes("Fixes\nPolish"),
     }
     values.update(overrides)
     return UpdateNotice(**values)
@@ -49,7 +49,10 @@ class TestSnapshotCarriesTheNotice:
             "current": "v0.5.0",
             "latest": "v0.7.0",
             "url": RELEASE_URL,
-            "notes": "Fixes\nPolish",
+            "notes": [
+                {"kind": NOTE_TEXT, "text": "Fixes"},
+                {"kind": NOTE_TEXT, "text": "Polish"},
+            ],
         }
 
     def test_a_notice_change_broadcasts_an_equal_revision(self, web_app_factory):
@@ -103,9 +106,61 @@ class TestTheCard:
         assert 'target="_blank"' in html
         assert 'rel="noopener"' in html
         assert "What's new" in html
-        assert "Fixes\nPolish" in html
+        assert "Fixes" in html
+        assert "Polish" in html
         # The running version is in the row above; the card never repeats it.
         assert "v0.5.0" not in html.split('id="monitorUpdateCard"', 1)[1]
+
+    def test_the_notes_are_rendered_from_blocks(
+        self, auth_client, web_app_factory, settings
+    ):
+        settings.updateCheck.enabled = True
+        web_app_factory.set_monitor_update(
+            notice(
+                notes=parse_release_notes(
+                    "## Highlights\n- **Faster** start\n- *Quieter* logs\nplain line"
+                )
+            )
+        )
+
+        html = auth_client.get("/").get_data(as_text=True)
+        card = html.split('id="monitorUpdateCard"', 1)[1]
+
+        assert '<p class="monitor-update-notes-heading">Highlights</p>' in card
+        assert '<ul class="monitor-update-notes-list">' in card
+        assert "<li>Faster start</li>" in card
+        assert "<li>Quieter logs</li>" in card
+        assert card.count("<ul") == 1
+        assert '<p class="monitor-update-notes-line">plain line</p>' in card
+        # No markdown markers survive into the page.
+        assert "##" not in card.split("monitor-update-notes-text", 1)[1]
+        assert "*" not in card.split("monitor-update-notes-text", 1)[1]
+
+    def test_a_fenced_block_keeps_its_lines(
+        self, auth_client, web_app_factory, settings
+    ):
+        settings.updateCheck.enabled = True
+        web_app_factory.set_monitor_update(
+            notice(notes=parse_release_notes("```\nrun --now\nrun --later\n```"))
+        )
+
+        html = auth_client.get("/").get_data(as_text=True)
+        card = html.split('id="monitorUpdateCard"', 1)[1]
+
+        assert "run --now\nrun --later" in card
+        assert "```" not in card
+
+    def test_empty_notes_render_no_details(
+        self, auth_client, web_app_factory, settings
+    ):
+        settings.updateCheck.enabled = True
+        web_app_factory.set_monitor_update(notice(notes=parse_release_notes("\n\n")))
+
+        html = auth_client.get("/").get_data(as_text=True)
+
+        assert 'id="monitorUpdateCard"' in html
+        assert "monitor-update-notes" not in html
+        assert "What's new" not in html
 
     def test_there_is_no_card_without_a_notice(
         self, auth_client, web_app_factory, settings
@@ -128,20 +183,45 @@ class TestTheCard:
 
         assert 'id="monitorUpdateCard"' not in html
 
-    def test_notes_are_rendered_as_escaped_text(
-        self, auth_client, web_app_factory, settings
-    ):
+    def test_hostile_notes_stay_text(self, auth_client, web_app_factory, settings):
         settings.updateCheck.enabled = True
         web_app_factory.set_monitor_update(
-            notice(notes="<script>alert(1)</script>\n*not markup*")
+            notice(
+                notes=parse_release_notes(
+                    "<script>alert(1)</script>\n"
+                    '<img src=x onerror="alert(2)">\n'
+                    "- <b onmouseover=alert(3)>bold?</b>"
+                )
+            )
         )
 
         html = auth_client.get("/").get_data(as_text=True)
         card = html.split('id="monitorUpdateCard"', 1)[1]
 
-        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in card
         assert "<script>alert(1)</script>" not in card
-        assert "*not markup*" in card
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in card
+        assert "<img" not in card
+        assert "&lt;img src=x onerror=&#34;alert(2)&#34;&gt;" in card
+        assert "<b onmouseover" not in card
+        assert "&lt;b onmouseover=alert(3)&gt;bold?&lt;/b&gt;" in card
+
+    def test_the_monitor_card_comes_before_the_palserver_build_card(
+        self, auth_client, web_app_factory, settings
+    ):
+        settings.updateCheck.enabled = True
+        settings.serverUpdate.enabled = True
+        web_app_factory.set_monitor_update(notice())
+
+        html = auth_client.get("/").get_data(as_text=True)
+
+        assert 'id="monitorUpdateCard"' in html
+        assert 'id="serverUpdateCard"' in html
+        assert html.index('id="monitorUpdateSlot"') < html.index(
+            'id="serverUpdateCard"'
+        )
+        assert html.index('id="monitorUpdateCard"') < html.index(
+            'id="serverUpdateCard"'
+        )
 
     def test_a_non_github_url_renders_no_link(
         self, auth_client, web_app_factory, settings

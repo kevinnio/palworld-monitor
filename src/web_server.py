@@ -216,7 +216,9 @@ class WebServer:
                 "current": notice.current,
                 "latest": notice.latest,
                 "url": notice.url,
-                "notes": notice.notes,
+                "notes": [
+                    {"kind": block.kind, "text": block.text} for block in notice.notes
+                ],
             }
         with self._lock:
             self._monitor_update = payload

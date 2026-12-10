@@ -272,6 +272,13 @@ button, input { font: inherit; }
     display: grid; gap: 8px; margin-top: 15px; padding: 12px;
     border: 1px solid var(--line); border-radius: 10px; background: var(--bg);
 }
+/* The first card in the stack follows the details list, whose rows already set
+   its rhythm; 15px is the gap between stacked cards. */
+.station-list + .update-card,
+.station-list + #monitorUpdateSlot > .update-card,
+#monitorUpdateSlot:empty + .update-card {
+    margin-top: 10px;
+}
 .update-card-heading {
     display: flex; align-items: center; gap: 8px;
     font-family: var(--mono); font-size: 11px; font-weight: 700;
@@ -309,8 +316,14 @@ button, input { font: inherit; }
 .monitor-update-notes summary { cursor: pointer; font-weight: 650; }
 .monitor-update-notes-text {
     margin-top: 8px; font-size: 13px; color: var(--muted);
-    white-space: pre-line; overflow-wrap: anywhere;
+    overflow-wrap: anywhere;
 }
+.monitor-update-notes-text > :first-child { margin-top: 0; }
+.monitor-update-notes-text p { margin: 6px 0 0; }
+.monitor-update-notes-heading { font-weight: 700; color: var(--text); }
+.monitor-update-notes-list { margin: 6px 0 0; padding-left: 18px; list-style: disc; }
+/* A fenced block keeps its own line breaks as text. */
+.monitor-update-notes-line { white-space: pre-wrap; }
 
 .confirm-dialog {
     padding: 0; border: 1px solid var(--line); border-radius: 16px;
