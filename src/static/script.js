@@ -29,7 +29,7 @@ const byId = id => document.getElementById(id);
 
 const COPY_ICON_SVG = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 const CHECK_ICON_SVG = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>';
-const SERVER_BUSY_LABELS = { startServer: 'Starting…', stopServer: 'Stopping…', getStatus: 'Refreshing…', syncBans: 'Syncing…' };
+const SERVER_BUSY_LABELS = { startServer: 'Starting…', stopServer: 'Stopping…', getStatus: 'Refreshing…', syncBans: 'Syncing…', updateServer: 'Updating…' };
 const PLAYER_BUSY_LABELS = { Kick: 'Kicking…', Ban: 'Banning…', Unban: 'Unbanning…' };
 const COMPLETED_VERBS = { Kick: 'kicked', Ban: 'banned', Unban: 'unbanned' };
 
@@ -52,9 +52,89 @@ function applySnapshot(data, autoStop) {
     updateServerStatusUI(data.state);
     updateServerNameUI(data.palServerName);
     updatePlayerInfoUI(data);
+    renderServerUpdate(data.serverUpdate);
     byId('palServerVersion').textContent = data.palServerVersion || '—';
     updateLiveCounters();
     byId('lastUpdatedText').textContent = new Date().toLocaleTimeString();
+}
+
+function formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes < 0) return '—';
+    const units = [['TB', 1024 ** 4], ['GB', 1024 ** 3], ['MB', 1024 ** 2], ['KB', 1024]];
+    for (const [unit, size] of units) {
+        if (bytes >= size) return `${(bytes / size).toFixed(1)} ${unit}`;
+    }
+    return `${Math.round(bytes)} B`;
+}
+
+function serverUpdateText(info) {
+    if (!info) return 'Checking for updates…';
+    if (info.running) return 'Updating the PalServer build…';
+    if (info.queued) return 'Update queued — it runs when the server stops.';
+    if (info.checkFailed) return 'The build check failed.';
+    if (info.verdict === 'up_to_date') return `Up to date (build ${info.installedBuild}).`;
+    if (info.verdict === 'update_available') return `Build ${info.latestBuild} is available (installed ${info.installedBuild}).`;
+    if (info.verdict === 'installed_unknown') return `Installed build unreadable — the newest build is ${info.latestBuild}.`;
+    return 'Checking for updates…';
+}
+
+function serverUpdateProgressText(progress) {
+    if (!progress) return 'Downloading…';
+    if (progress.phase === 'validating') return 'Verifying files…';
+    const elapsed = Number.isFinite(progress.elapsedSeconds)
+        ? ` · ${formatDuration(Math.round(progress.elapsedSeconds))} elapsed`
+        : '';
+    if (Number.isFinite(progress.percent)) {
+        return `Downloading ${progress.percent}% (${formatBytes(progress.bytesDone)} / ${formatBytes(progress.bytesTotal)})${elapsed}`;
+    }
+    const soFar = Number.isFinite(progress.bytesDone)
+        ? `${formatBytes(progress.bytesDone)} so far`
+        : '';
+    return soFar ? `Downloading… ${soFar}${elapsed}` : `Downloading…${elapsed}`;
+}
+
+function renderServerUpdate(info) {
+    const card = byId('serverUpdateCard');
+    if (!card || !info) return;
+
+    const running = Boolean(info.running);
+    const progress = running && info.progress ? info.progress : null;
+    byId('serverUpdateText').textContent = serverUpdateText(info);
+
+    const errorMessage = running ? '' : info.error || '';
+    setVisible('serverUpdateError', Boolean(errorMessage));
+    if (errorMessage) byId('serverUpdateError').textContent = errorMessage;
+
+    // A percent is shown only when a trustworthy total is known. Without one
+    // the bar stays indeterminate and the text carries bytes so far and
+    // elapsed time, so a real download reads as alive instead of pretending
+    // to be a number the host cannot see.
+    const determinate = Boolean(progress && Number.isFinite(progress.percent));
+    setVisible('updateProgress', Boolean(progress));
+    const track = byId('updateProgress');
+    if (track) {
+        track.classList.toggle('indeterminate', Boolean(progress) && !determinate);
+        if (determinate) track.setAttribute('aria-valuenow', String(progress.percent));
+        else track.removeAttribute('aria-valuenow');
+    }
+    const fill = byId('updateProgressFill');
+    if (fill) {
+        fill.style.width = determinate
+            ? `${Math.max(0, Math.min(100, progress.percent))}%`
+            : '';
+    }
+    setVisible('updateProgressText', running);
+    if (running) byId('updateProgressText').textContent = serverUpdateProgressText(progress);
+
+    // The update is offered whenever a newer build is known — including an
+    // unreadable installed build, which applying fixes — and never while one
+    // is queued, already running, or when no steamcmd is configured.
+    const offer =
+        Boolean(info.offerUpdate) &&
+        Boolean(info.steamcmdConfigured) &&
+        !info.queued &&
+        !running;
+    setVisible('updateServerBtn', offer);
 }
 
 function formatDuration(seconds) {
@@ -94,7 +174,12 @@ function updateServerStatusUI(state) {
     // confirm: with player data unavailable there is nothing to count down to.
     setVisible('autoStopNotice', state === 'RUNNING' && latestSnapshot.playerData === 'ok');
     setVisible('offBtn', state === 'RUNNING');
-    setVisible('onBtn', state === 'STOPPED');
+    // A build update rewrites the server's files, so Start is not offered
+    // while one runs; the supervisor refuses that press anyway.
+    const updating = Boolean(
+        latestSnapshot.serverUpdate && latestSnapshot.serverUpdate.running
+    );
+    setVisible('onBtn', state === 'STOPPED' && !updating);
 }
 
 function updateLiveCounters() {

@@ -343,6 +343,61 @@ class UpdateCheckSettings(Section):
     FIELDS = (Field("enabled", bool, default=True),)
 
 
+class ServerUpdateSettings(Section):
+    """Watch for PalServer build upgrades and apply them from the dashboard."""
+
+    PATH = "serverUpdate"
+    FIELDS = (
+        Field("enabled", bool, default=True),
+        # Seconds between build checks on the background timer.
+        Field("checkInterval", int, default=21600, minimum=60, maximum=604800),
+        # Apply a detected update on the next stop instead of waiting for the
+        # Update server button — off by default: manual is the default
+        # behaviour, and the setting turns the automatic trigger on. An
+        # update applied on a stop leaves the server down: auto-start brings
+        # it back on the next connection.
+        Field("autoUpdateOnStop", bool, default=False),
+        # The steamcmd binary, resolved like `palserver.exePath`: empty means
+        # no fallback and no apply, a set path must exist.
+        Field("steamcmdPath", str, default=""),
+        # Overrides the install folder `+force_install_dir` names: empty
+        # (or absent) derives it from `palserver.exePath`, a set value is used
+        # verbatim and must be an existing directory.
+        Field("installDir", str, default=""),
+    )
+
+    def _validate(self, errors):
+        """A configured steamcmd binary must be a file, a configured install
+        folder a directory that is there — both resolved like exePath, so a
+        bad path fails at startup instead of mid-download."""
+        steamcmd_path = self.steamcmdPath
+        if isinstance(steamcmd_path, str) and steamcmd_path.strip():
+            resolved = shutil.which(steamcmd_path) or steamcmd_path
+            if not os.path.exists(resolved):
+                errors.append(f"steamcmd does not exist at: {steamcmd_path}")
+            elif not os.path.isfile(resolved):
+                errors.append(f"steamcmd path is not a file: {steamcmd_path}")
+
+        # An automatic update has no other way to run steamcmd, so the
+        # combination would only queue a download that must fail.
+        if (
+            self.enabled
+            and self.autoUpdateOnStop
+            and not (isinstance(steamcmd_path, str) and steamcmd_path.strip())
+        ):
+            errors.append(
+                "serverUpdate.autoUpdateOnStop requires serverUpdate.steamcmdPath"
+            )
+
+        install_dir = self.installDir
+        if isinstance(install_dir, str) and install_dir.strip():
+            resolved = shutil.which(install_dir) or install_dir
+            if not os.path.exists(resolved):
+                errors.append(f"installDir does not exist at: {install_dir}")
+            elif not os.path.isdir(resolved):
+                errors.append(f"installDir is not a directory: {install_dir}")
+
+
 class SecuritySettings(Section):
     """The dashboard's session and login limits."""
 
@@ -393,6 +448,7 @@ SECTION_CLASSES = (
     AutoStopSettings,
     PlayerTrackingSettings,
     UpdateCheckSettings,
+    ServerUpdateSettings,
     SecuritySettings,
     LoggingSettings,
 )

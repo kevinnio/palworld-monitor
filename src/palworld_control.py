@@ -1,13 +1,37 @@
 """Public application facade for Palworld lifecycle control."""
 
 import logging
+from dataclasses import dataclass
 
 from src.banlist_manager import BanlistManager
 from src.events import EventBus
-from src.lifecycle.messages import StartCommand, StopCommand
+from src.lifecycle.messages import (
+    ServerUpdateCheck,
+    ServerUpdateCommand,
+    StartCommand,
+    StopCommand,
+)
 from src.lifecycle.runtime import LifecycleRuntime
 from src.lifecycle.supervisor import Supervisor
 from src.player_manager import PlayerManager
+from src.server_update import ServerUpdateRequestResult
+
+
+@dataclass(frozen=True)
+class StartRequestResult:
+    """What the dashboard learns from asking to start the server.
+
+    ``reason`` is set only when the refusal has something the operator can be
+    told — currently a build update writing the server's files. Any other
+    refusal (already running, a cooldown) leaves it unset, so the dashboard
+    shows the message for the update case alone.
+    """
+
+    ok: bool
+    reason: str | None = None
+
+    def __bool__(self) -> bool:
+        return self.ok
 
 
 class PalWorldController:
@@ -29,6 +53,7 @@ class PalWorldController:
         self.player_manager = player_manager
         self.banlist_manager = banlist_manager
         self.bus = bus
+        self._update_monitor = None
         self._supervisor = Supervisor(
             process_manager=process_manager,
             player_manager=player_manager,
@@ -53,15 +78,54 @@ class PalWorldController:
 
     def close(self):
         """Stop the workers and release process resources. Idempotent."""
+        if self._update_monitor is not None:
+            self._update_monitor.stop()
         self._runtime.close()
 
-    def start_server(self):
+    def start_server(self) -> StartRequestResult:
         logging.info("Palworld server start command received")
-        return self._runtime.submit_command(StartCommand())
+        command = StartCommand()
+        self._runtime.submit_command(command)
+        return StartRequestResult(ok=bool(command.result), reason=command.reason)
 
     def stop_server(self):
         logging.info("Palworld server stop command received")
         return self._runtime.submit_command(StopCommand())
+
+    def set_server_update_monitor(self, monitor):
+        """Wire the build-check poller: its results and its post-apply recheck."""
+        self._update_monitor = monitor
+        self._supervisor.set_update_applied_listener(monitor.request_check)
+
+    def report_server_update_status(self, status):
+        """Hand one finished build check to the lifecycle thread.
+
+        The check runs on its own timer thread, but only the lifecycle thread
+        writes supervisor state and publishes it, so the result is submitted
+        like any other observation rather than applied here.
+        """
+        self._runtime.submit_observation(
+            ServerUpdateCheck(
+                installed_build=status.installed_build,
+                latest_build=status.latest_build,
+                check_failed=status.check_failed,
+                verdict=status.verdict,
+                download_bytes=status.download_bytes,
+            )
+        )
+
+    def queue_server_update(self) -> ServerUpdateRequestResult:
+        """Ask for the build update: now when stopped, queued otherwise."""
+        logging.info("Palworld server update command received")
+        command = ServerUpdateCommand()
+        submitted = self._runtime.submit_command(command)
+        if not submitted and not command.done.is_set():
+            return ServerUpdateRequestResult(
+                ok=False, reason="the controller is not running"
+            )
+        return ServerUpdateRequestResult(
+            ok=command.ok, queued=command.queued, reason=command.reason
+        )
 
     @property
     def generation(self) -> int:

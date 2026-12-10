@@ -20,6 +20,11 @@ from src.lifecycle.messages import (
     ProcessSnapshot,
     RosterPersistRequest,
     RosterSample,
+    ServerUpdateCheck,
+    ServerUpdateCommand,
+    ServerUpdateProgress,
+    ServerUpdateResult,
+    SaveRequest,
     StartCommand,
     StopCommand,
     StopRequest,
@@ -255,6 +260,7 @@ class TestSupervisor:
         requests = env.supervisor.handle(command)
 
         assert command.result is True
+        assert command.reason is None
         assert len(requests) == 1
         assert isinstance(requests[0], ProcessScanRequest)
         assert env.supervisor.state == LifecycleState.STARTING
@@ -701,3 +707,181 @@ class TestPublishOutsideStateLock:
 
         states = [state for state, is_held in observations if is_held]
         assert states == [], f"published while the state lock was held: {states}"
+
+
+class TestUpdateObservationsReturnWork:
+    """``handle()`` extends what a branch returned, so every branch returns a list.
+
+    A download sample and the run's result are the two observations that ask
+    for no outbound work; both used to fall off the end of their handler and
+    take ``handle()`` down with an ``AttributeError`` on ``None.extend``.
+    """
+
+    def _arm_a_running_update(self, env, settings):
+        settings.serverUpdate.steamcmdPath = "steamcmd"
+        command = ServerUpdateCommand()
+        requests = env.supervisor.handle(command)
+
+        assert command.ok is True
+        assert command.queued is False  # the server is stopped: it runs now
+        assert len(requests) == 1
+        return requests[0]
+
+    def test_a_download_sample_is_answered_with_a_list(self, env, settings):
+        request = self._arm_a_running_update(env, settings)
+
+        requests = env.supervisor.handle(
+            ServerUpdateProgress(request.generation, "downloading", 12.5, 100, 200)
+        )
+
+        assert requests == []
+        info = env.supervisor.get_snapshot()["serverUpdate"]
+        assert info["running"] is True
+        assert info["progress"]["percent"] == 12.5
+
+    def test_a_stale_download_sample_is_answered_with_a_list(self, env, settings):
+        request = self._arm_a_running_update(env, settings)
+
+        requests = env.supervisor.handle(
+            ServerUpdateProgress(request.generation + 7, "downloading", 12.5, 1, 2)
+        )
+
+        assert requests == []
+        assert env.supervisor.get_snapshot()["serverUpdate"]["progress"] is None
+
+    def test_the_result_of_a_download_is_answered_with_a_list(self, env, settings):
+        request = self._arm_a_running_update(env, settings)
+
+        requests = env.supervisor.handle(
+            ServerUpdateResult(request.generation, True, None)
+        )
+
+        assert requests == []
+        info = env.supervisor.get_snapshot()["serverUpdate"]
+        assert info["running"] is False
+        assert info["error"] is None
+
+    def test_a_failed_result_is_answered_with_a_list(self, env, settings):
+        request = self._arm_a_running_update(env, settings)
+
+        requests = env.supervisor.handle(
+            ServerUpdateResult(request.generation, False, "steamcmd exited with code 3")
+        )
+
+        assert requests == []
+        info = env.supervisor.get_snapshot()["serverUpdate"]
+        assert info["running"] is False
+        assert info["error"] == "steamcmd exited with code 3"
+
+    def test_the_stop_that_fires_a_queued_update_is_announced(self, env, settings):
+        """The queue turning into a download has to reach the dashboard.
+
+        Nothing else announces it until steamcmd's first progress record, which
+        a real run can hold back for the whole download.
+        """
+        settings.serverUpdate.steamcmdPath = "steamcmd"
+        start_running(env)
+        published = []
+        env.bus.subscribe(Event.SERVER_UPDATE, lambda data: published.append(data))
+
+        command = ServerUpdateCommand()
+        env.supervisor.handle(command)
+        assert command.queued is True
+
+        stop_requests = env.supervisor.handle(StopCommand())
+        assert any(isinstance(item, SaveRequest) for item in stop_requests)
+        stop = next(item for item in stop_requests if isinstance(item, StopRequest))
+        env.supervisor.handle(StopResult(stop.generation, stop.identity, True))
+
+        info = env.supervisor.get_snapshot()["serverUpdate"]
+        assert info["queued"] is False
+        assert info["running"] is True
+        # The announcement of the queueing press came first; the one that
+        # matters is the transition itself.
+        assert published[-1]["queued"] is False
+        assert published[-1]["running"] is True
+
+
+class TestUpdateGuards:
+    """What a running update refuses: an adoption and a start over steamcmd."""
+
+    def _start_an_update(self, env, settings):
+        settings.serverUpdate.steamcmdPath = "steamcmd"
+        command = ServerUpdateCommand()
+        requests = env.supervisor.handle(command)
+        assert command.ok is True
+        assert len(requests) == 1
+        assert env.supervisor.get_snapshot()["serverUpdate"]["running"] is True
+        return requests[0]
+
+    def test_a_server_that_appears_mid_update_is_not_adopted(self, env, settings):
+        self._start_an_update(env, settings)
+        generation = env.supervisor.generation
+
+        outsider = ProcessIdentity(2002, 20.0)
+        env.pm.found = outsider
+        env.pm.alive.add(outsider.pid)
+        env.supervisor.handle(ProcessObservation(generation, env.pm.observe()))
+
+        # Adopting it would commit RUNNING, bump the generation and discard
+        # the whole download's progress; the state stays honestly STOPPED.
+        assert env.supervisor.state == LifecycleState.STOPPED
+        assert env.supervisor.generation == generation
+        assert env.pm.tracked_identity is None
+        assert events_of(env, Event.SERVER_STARTED) == []
+
+    def test_a_start_pressed_during_an_update_is_refused(self, env, settings):
+        self._start_an_update(env, settings)
+        generation = env.supervisor.generation
+
+        command = StartCommand()
+        requests = env.supervisor.handle(command)
+
+        assert command.result is False
+        assert command.reason == "a PalServer build update is running"
+        assert requests == []  # no process scan, no launch
+        assert env.supervisor.state == LifecycleState.STOPPED
+        assert env.supervisor.generation == generation
+        assert env.pm.launch_calls == []
+
+    def test_a_start_accepted_before_an_update_is_not_launched_over_it(
+        self, env, settings
+    ):
+        """The scan a start is waiting on answers after an update began."""
+        command = StartCommand()
+        scan = env.supervisor.handle(command)
+        assert command.result is True
+        request = next(item for item in scan if isinstance(item, ProcessScanRequest))
+        generation = env.supervisor.generation
+
+        # Force the update flag on: an update must never be armed while
+        # STARTING, so this is the belt-and-braces path.
+        env.supervisor._update_running = True
+        env.supervisor.handle(
+            ProcessScanResult(
+                request.generation,
+                ProcessSnapshot(tracked=None, tracked_running=False, found=None),
+            )
+        )
+
+        assert env.supervisor.state == LifecycleState.STOPPED
+        assert env.supervisor.generation == generation + 1
+        assert env.pm.launch_calls == []
+
+    def test_a_finished_check_is_committed_on_handle(self, env, settings):
+        """The check result is a message, so only the lifecycle thread commits it."""
+        settings.serverUpdate.enabled = True
+        settings.serverUpdate.autoUpdateOnStop = False
+        check = ServerUpdateCheck(
+            installed_build=1, latest_build=2, verdict="update_available"
+        )
+
+        requests = env.supervisor.handle(check)
+
+        assert requests == []
+        info = env.supervisor.get_snapshot()["serverUpdate"]
+        assert info["verdict"] == "update_available"
+        assert info["installedBuild"] == 1
+        # Manual default: a detection alone never arms a download.
+        assert info["queued"] is False
+        assert info["running"] is False

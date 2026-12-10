@@ -164,6 +164,7 @@ class TestSectionSchema:
             "autoStop",
             "playerTracking",
             "updateCheck",
+            "serverUpdate",
             "security",
             "logging",
         }
@@ -242,6 +243,7 @@ class TestSectionSchema:
                 "autoStop",
                 "playerTracking",
                 "updateCheck",
+                "serverUpdate",
             },
             "port": {"palserver", "web"},
         }
@@ -579,6 +581,102 @@ class TestValidation:
         with pytest.raises(
             ValueError, match="Palworld server executable does not exist"
         ):
+            settings.validate_settings()
+
+    def test_a_configured_steamcmd_path_must_be_a_file_that_is_there(
+        self, tmp_path, caplog
+    ):
+        with temp_server_exe() as server_exe:
+            data = copy.deepcopy(REQUIRED_SETTINGS)
+            data["palserver"]["exePath"] = server_exe
+            data["serverUpdate"] = {"steamcmdPath": "/nonexistent/steamcmd"}
+            path = write_settings_yaml(tmp_path, data)
+
+            settings, _messages = read_file_as_settings(path, caplog)
+
+            with pytest.raises(ValueError, match="steamcmd does not exist at"):
+                settings.validate_settings()
+
+            steamcmd = tmp_path / "steamcmd.sh"
+            steamcmd.write_text("")
+            data["serverUpdate"]["steamcmdPath"] = str(steamcmd)
+            path = write_settings_yaml(tmp_path, data)
+            settings, _messages = read_file_as_settings(path, caplog)
+            settings.validate_settings()
+
+    def test_a_configured_install_dir_must_be_an_existing_directory(
+        self, tmp_path, caplog
+    ):
+        with temp_server_exe() as server_exe:
+            data = copy.deepcopy(REQUIRED_SETTINGS)
+            data["palserver"]["exePath"] = server_exe
+
+            data["serverUpdate"] = {"installDir": "/nonexistent/installdir"}
+            path = write_settings_yaml(tmp_path, data)
+            settings, _messages = read_file_as_settings(path, caplog)
+            with pytest.raises(ValueError, match="installDir does not exist at"):
+                settings.validate_settings()
+
+            a_file = tmp_path / "not-a-folder"
+            a_file.write_text("")
+            data["serverUpdate"] = {"installDir": str(a_file)}
+            path = write_settings_yaml(tmp_path, data)
+            settings, _messages = read_file_as_settings(path, caplog)
+            with pytest.raises(ValueError, match="installDir is not a directory"):
+                settings.validate_settings()
+
+            data["serverUpdate"] = {"installDir": str(tmp_path)}
+            path = write_settings_yaml(tmp_path, data)
+            settings, _messages = read_file_as_settings(path, caplog)
+            settings.validate_settings()
+
+    def test_an_empty_install_dir_means_the_derivation_runs(self, tmp_path, caplog):
+        with temp_server_exe() as server_exe:
+            data = copy.deepcopy(REQUIRED_SETTINGS)
+            data["palserver"]["exePath"] = server_exe
+            data["serverUpdate"] = {"installDir": ""}
+            path = write_settings_yaml(tmp_path, data)
+
+            settings, _messages = read_file_as_settings(path, caplog)
+
+            settings.validate_settings()  # no directory to check, no error
+            assert settings.serverUpdate.installDir == ""
+
+    def test_automatic_updates_require_a_configured_steamcmd(self, tmp_path, caplog):
+        """An automatic update no steamcmd can run is refused, not queued."""
+        with temp_server_exe() as server_exe:
+            data = copy.deepcopy(REQUIRED_SETTINGS)
+            data["palserver"]["exePath"] = server_exe
+            data["serverUpdate"] = {"autoUpdateOnStop": True, "steamcmdPath": ""}
+            path = write_settings_yaml(tmp_path, data)
+            settings, _messages = read_file_as_settings(path, caplog)
+
+            with pytest.raises(
+                ValueError, match="autoUpdateOnStop requires serverUpdate.steamcmdPath"
+            ):
+                settings.validate_settings()
+
+            steamcmd = tmp_path / "steamcmd.sh"
+            steamcmd.write_text("")
+            data["serverUpdate"]["steamcmdPath"] = str(steamcmd)
+            path = write_settings_yaml(tmp_path, data)
+            settings, _messages = read_file_as_settings(path, caplog)
+            settings.validate_settings()
+
+    def test_a_disabled_feature_accepts_automatic_updates_without_steamcmd(
+        self, tmp_path, caplog
+    ):
+        with temp_server_exe() as server_exe:
+            data = copy.deepcopy(REQUIRED_SETTINGS)
+            data["palserver"]["exePath"] = server_exe
+            data["serverUpdate"] = {
+                "enabled": False,
+                "autoUpdateOnStop": True,
+                "steamcmdPath": "",
+            }
+            path = write_settings_yaml(tmp_path, data)
+            settings, _messages = read_file_as_settings(path, caplog)
+
             settings.validate_settings()
 
     def test_an_empty_log_dir_is_rejected_instead_of_guessing_one(

@@ -1,4 +1,39 @@
 {% extends "base.html" %}
+{%- macro server_update_text(su) -%}
+{%- if not su -%}Checking for updates…
+{%- elif su.running -%}Updating the PalServer build…
+{%- elif su.queued -%}Update queued — it runs when the server stops.
+{%- elif su.checkFailed -%}The build check failed.
+{%- elif su.verdict == 'up_to_date' -%}Up to date (build {{ su.installedBuild }}).
+{%- elif su.verdict == 'update_available' -%}Build {{ su.latestBuild }} is available (installed {{ su.installedBuild }}).
+{%- elif su.verdict == 'installed_unknown' -%}Installed build unreadable — the newest build is {{ su.latestBuild }}.
+{%- else -%}Checking for updates…
+{%- endif -%}
+{%- endmacro -%}
+{%- macro human_bytes(n) -%}
+{%- if n is none -%}—
+{%- elif n >= 1073741824 -%}{{ (n / 1073741824) | round(1) }} GB
+{%- elif n >= 1048576 -%}{{ (n / 1048576) | round(1) }} MB
+{%- elif n >= 1024 -%}{{ (n / 1024) | round(1) }} KB
+{%- else -%}{{ n }} B
+{%- endif -%}
+{%- endmacro -%}
+{%- macro human_duration(seconds) -%}
+{%- set total = (seconds | int) -%}
+{%- if total >= 3600 -%}{{ total // 3600 }}h {{ (total % 3600) // 60 }}m
+{%- elif total >= 60 -%}{{ total // 60 }}m {{ total % 60 }}s
+{%- else -%}{{ total }}s
+{%- endif -%}
+{%- endmacro -%}
+{%- macro update_progress_text(su) -%}
+{%- set progress = su.progress if su else none -%}
+{%- if progress and progress.phase == 'validating' -%}Verifying files…
+{%- elif progress and progress.percent is not none -%}Downloading {{ progress.percent }}% ({{ human_bytes(progress.bytesDone) }} / {{ human_bytes(progress.bytesTotal) }}){% if progress.elapsedSeconds %} · {{ human_duration(progress.elapsedSeconds) }} elapsed{% endif %}
+{%- elif progress and progress.bytesDone -%}Downloading… {{ human_bytes(progress.bytesDone) }} so far{% if progress.elapsedSeconds %} · {{ human_duration(progress.elapsedSeconds) }} elapsed{% endif %}
+{%- elif progress and progress.elapsedSeconds -%}Downloading… {{ human_duration(progress.elapsedSeconds) }} elapsed
+{%- else -%}Downloading…
+{%- endif -%}
+{%- endmacro -%}
 {% block head %}<meta name="csrf-token" content="{{ csrf_token() }}">{% endblock %}
 {% block header_actions %}
 <form method="POST" action="{{ url_for('logout') }}">
@@ -17,6 +52,7 @@
                 <h1 id="dashboardTitle">Dashboard</h1>
                 <p id="serverName" class="hero-subtitle"{% if not data.palServerName %} style="display: none;"{% endif %}>{{ data.palServerName or '' }}</p>
             </div>
+            {% set update_in_progress = data.serverUpdate is defined and data.serverUpdate and data.serverUpdate.running %}
             <div class="hero-controls">
                 <div class="server-badge" role="status" aria-label="Server status">
                     <span id="serverStatusOn" class="status-on"{% if state != 'RUNNING' %} style="display: none;"{% endif %}>Online</span>
@@ -24,7 +60,7 @@
                     <span id="serverStateText" class="status-transitional"{% if state not in ('STARTING', 'STOPPING') %} style="display: none;"{% endif %}>{{ state|capitalize }}</span>
                 </div>
                 {% if web.controlServer %}
-                <button id="onBtn" class="btn btn-primary" type="button" {% if state != 'STOPPED' %}style="display: none;"{% endif %}
+                <button id="onBtn" class="btn btn-primary" type="button" {% if state != 'STOPPED' or update_in_progress %}style="display: none;"{% endif %}
                     onclick="handleServerAction('startServer', this)">{{ icon('power') }} <span class="btn-label">Start Server</span></button>
                 <button id="offBtn" class="btn hero-btn" type="button" {% if state != 'RUNNING' %}style="display: none;"{% endif %}
                     onclick="confirmAndHandleServerAction('stopServer', this)">{{ icon('power') }} <span class="btn-label">Stop Server</span></button>
@@ -84,6 +120,30 @@
                     <div><dt>Uptime</dt><dd id="uptime">{{ data.uptimeSeconds | duration }}</dd></div>
                     <div><dt>Monitor version</dt><dd id="monitorVersion">{{ monitor_version or '—' }}</dd></div>
                 </dl>
+                {% set su = data.serverUpdate if data.serverUpdate is defined else none %}
+                {% if serverUpdate.enabled %}
+                {% set update_running = su and su.running %}
+                {% set update_queued = su and su.queued %}
+                {% set update_offer = su and su.offerUpdate and su.steamcmdConfigured and not update_running and not update_queued %}
+                {% set update_progress = update_running and su.progress %}
+                {% set update_determinate = update_progress and su.progress.percent is not none %}
+                <div id="serverUpdateCard" class="update-card">
+                    <div class="update-card-heading">{{ icon('download') }} PalServer build</div>
+                    <p id="serverUpdateText" class="update-card-text">{{ server_update_text(su) }}</p>
+                    <p id="serverUpdateError" class="update-card-error"{% if not (su and su.error and not update_running) %} style="display: none;"{% endif %}>{{ su.error if su and su.error else '' }}</p>
+                    <div id="updateProgress" class="update-progress{% if update_progress and not update_determinate %} indeterminate{% endif %}" role="progressbar"
+                        aria-label="Update download progress" aria-valuemin="0" aria-valuemax="100"
+                        {% if update_determinate %}aria-valuenow="{{ su.progress.percent }}"{% endif %}
+                        {% if not update_progress %}style="display: none;"{% endif %}>
+                        <div id="updateProgressFill" class="update-progress-fill"
+                            {% if update_determinate %}style="width: {{ su.progress.percent }}%;"{% endif %}></div>
+                    </div>
+                    <p id="updateProgressText" class="update-progress-text"{% if not update_running %} style="display: none;"{% endif %}>{{ update_progress_text(su) }}</p>
+                    <button id="updateServerBtn" class="btn update-btn" type="button"
+                        title="Download the newest PalServer build with steamcmd; applies when the server is stopped"{% if not update_offer %} style="display: none;"{% endif %}
+                        onclick="handleServerAction('updateServer', this)">{{ icon('download') }} <span class="btn-label">Update Server</span></button>
+                </div>
+                {% endif %}
                 <button id="getStatusBtn" class="btn refresh-btn" type="button" title="Refresh server status and player information"
                     onclick="handleServerAction('getStatus', this)">{{ icon('refresh') }} <span class="btn-label">Refresh Status</span></button>
                 {% if canSyncBans %}

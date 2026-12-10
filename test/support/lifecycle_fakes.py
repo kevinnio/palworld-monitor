@@ -137,6 +137,10 @@ class FakeClient:
         self.block = None
         self.entered = threading.Event()
         self.calls = 0
+        # Mirrors the REST client's save call: what the update's pre-stop
+        # save answers, and a record that it was asked at all.
+        self.save_confirmed = True
+        self.save_calls = 0
 
     def get_player_names(self, *, expect_unavailable=False):
         """Answer the roster, or ``None`` when the API did not.
@@ -162,6 +166,10 @@ class FakeClient:
 
     def unban_player(self, player):
         return True
+
+    def save_server(self):
+        self.save_calls += 1
+        return self.save_confirmed
 
 
 # The threads LifecycleRuntime starts on every host; the telemetry worker is a

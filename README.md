@@ -118,6 +118,11 @@ keeps reading it and prints where to move it.
 | `autoStop.stopDelay` | `--auto-stop-delay SEC` | Seconds of an empty server before auto-stop (built-in default `600`; first-run setup writes the same `600`) |
 | `playerTracking.enabled` | — | Track online/offline players. Important: for banning to work properly, `Pal/Saved/SaveGames/banlist.txt` must be writable by the account running the monitor |
 | `updateCheck.enabled` | `--no-update-check` | Disable the startup check for a newer release |
+| `serverUpdate.enabled` | `--no-server-update` | Disable the PalServer build check and the update controls |
+| `serverUpdate.checkInterval` | — | Seconds between PalServer build checks on the background timer (default `21600`) |
+| `serverUpdate.autoUpdateOnStop` | — | Apply a detected update on the next stop instead of waiting for the Update server button (default `false`; requires `serverUpdate.steamcmdPath`) |
+| `serverUpdate.steamcmdPath` | — | steamcmd binary used as the build-check fallback and to apply updates (default: unset, which turns both off) |
+| `serverUpdate.installDir` | — | Folder holding the `PalServer` files that `+force_install_dir` names; empty derives it from `palserver.exePath`, a set value is used verbatim and must be an existing directory |
 | `security.sessionSecretKey` | — | Key that signs the web session cookie. Leave `null`: the app generates one and saves it to `session_secret.key` next to `settings.yaml` |
 | `security.sessionTimeout` | — | Seconds a logged-in web session stays valid (default `3600`) |
 | `security.maxLoginAttempts` | — | Failed logins from one IP before the web UI locks it out (default `5`) |
@@ -161,6 +166,33 @@ compressed and pruned on their own (at startup, on each rotation, and hourly),
 and the folder stays small even after months unattended. Want more detail? Set
 `LOG_LEVEL=DEBUG` (`src/logging_setup.py`). The table above covers the knobs
 if you want to keep logs longer, larger, or in a different folder.
+
+</details>
+
+<details>
+<summary>Server updates and rollback</summary>
+
+The monitor checks for PalServer build upgrades on a background timer (the
+newest build comes from Steam's build mirror, with a configured `steamcmd`
+as the fallback) and can apply them from the dashboard: the update runs
+`steamcmd +app_update 2394010` against the folder holding `PalServer`, only
+while the server is stopped. While it runs, the card follows the bytes
+SteamCMD stages in `steamapps/downloading/2394010` under that folder, so it
+moves even though a real SteamCMD holds its console output until it exits.
+A fresh install, where SteamCMD fetches the whole app, shows a percentage and
+byte counts. An update into an existing install transfers only the changed
+chunks, whose size Steam does not publish before the run, so the card shows
+an indeterminate bar with bytes so far and elapsed time rather than a number.
+See the `serverUpdate.*` rows in the settings table above.
+
+SteamCMD has no "install build N" argument and only the `public` branch
+exists, so pinning a version is not a flag away: `download_depot 2394010
+<depot> <manifest>` plus a copy of the downloaded files is the only route
+back to an older build. The depot depends on the host: `2394011` for
+Windows, `2394012` for Linux. Note that restoring a whole install directory
+drags `Pal/Saved` back with it — a rollback overwrites the world files the
+server keeps writing there, so copy `Pal/Saved` out first if it must
+survive.
 
 </details>
 

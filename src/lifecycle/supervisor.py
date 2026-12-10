@@ -6,8 +6,9 @@ from its single lifecycle thread; this module owns no threads or queues.
 ``_state_lock`` guards lifecycle state only. Nothing under it touches a file, a
 process scan, or the REST API: blocking work leaves as a request
 (``LaunchRequest``, ``StopRequest``, ``ProcessScanRequest``,
-``RosterPersistRequest``) that the runtime runs on its worker, so a slow disk
-or a slow process scan never delays a snapshot read or a command.
+``RosterPersistRequest``, ``SaveRequest``, ``ServerUpdateRequest``) that the
+runtime runs on its worker, so a slow disk, a slow process scan, or a long
+download never delays a snapshot read or a command.
 
 Every committed event leaves through ``_publish_outside_state_lock``, which
 builds the payload under the lock and publishes once the lock is released, so
@@ -36,6 +37,12 @@ from src.lifecycle.messages import (
     ProcessSnapshot,
     RosterPersistRequest,
     RosterSample,
+    SaveRequest,
+    ServerUpdateCheck,
+    ServerUpdateCommand,
+    ServerUpdateProgress,
+    ServerUpdateRequest,
+    ServerUpdateResult,
     StartCommand,
     StopCommand,
     StopRequest,
@@ -44,6 +51,11 @@ from src.lifecycle.messages import (
     TelemetrySample,
 )
 from src.player_manager import PlayerManager
+from src.server_update import (
+    ServerUpdateStatus,
+    VERDICT_UPDATE_AVAILABLE,
+    resolve_update_install_dir,
+)
 
 
 class Supervisor:
@@ -94,6 +106,18 @@ class Supervisor:
         self._server_name: Optional[str] = None
         self._uptime_seconds: Optional[int] = None
         self._uptime_sampled_at: Optional[float] = None
+
+        # PalServer build updates: the check status, the in-memory update
+        # queue (fired when the server reaches STOPPED, whoever stopped it),
+        # and the last run's progress, error and failure (which makes the next
+        # attempt verify the files). The queue does not survive a restart.
+        self._server_update_status = ServerUpdateStatus()
+        self._update_queued = False
+        self._update_running = False
+        self._update_progress: Optional[dict] = None
+        self._update_error: Optional[str] = None
+        self._update_last_failed = False
+        self._update_applied_listener: Optional[Callable] = None
 
     # ------------------------------------------------------------------
     # Public read access
@@ -159,17 +183,241 @@ class Supervisor:
                 "palServerVersion": self._server_version,
                 "uptimeSeconds": self._uptime_seconds_locked(),
                 "autoStopRemainingSeconds": self._auto_stop_remaining_locked(),
+                "serverUpdate": self._server_update_snapshot_locked(),
             }
+
+    def _server_update_snapshot_locked(self) -> dict:
+        """The build-check verdict, the update queue and the download progress."""
+        status = self._server_update_status
+        return {
+            "enabled": self._settings.serverUpdate.enabled,
+            "verdict": status.verdict,
+            "installedBuild": status.installed_build,
+            "latestBuild": status.latest_build,
+            "checkFailed": status.check_failed,
+            "offerUpdate": status.offer_update,
+            # A build update needs steamcmd, so the dashboard offers the
+            # action only when one is configured; the default install would
+            # otherwise advertise a press that can only be refused.
+            "steamcmdConfigured": bool(
+                (self._settings.serverUpdate.steamcmdPath or "").strip()
+            ),
+            "queued": self._update_queued,
+            "running": self._update_running,
+            "progress": dict(self._update_progress) if self._update_progress else None,
+            "error": self._update_error,
+        }
+
+    # ------------------------------------------------------------------
+    # PalServer build updates
+    # ------------------------------------------------------------------
+
+    def _handle_server_update_check(self, check: ServerUpdateCheck) -> list:
+        """Commit one finished build check on the lifecycle thread.
+
+        The check itself runs on its own timer thread; its result arrives here
+        like every other change, so only this thread writes the status and
+        publishes it. That ordering is what stops an older payload from
+        landing after a newer one — a stale ``{queued:false, running:false}``
+        would re-arm the auto-start listener in the middle of a download.
+
+        With `autoUpdateOnStop` on, a detected update arms the queue on its
+        own: it fires the next time the server reaches STOPPED — or right away
+        when the server is already stopped, which is the same moment of safety.
+        """
+        status = ServerUpdateStatus(
+            installed_build=check.installed_build,
+            latest_build=check.latest_build,
+            check_failed=check.check_failed,
+            verdict=check.verdict,
+            download_bytes=check.download_bytes,
+        )
+        arm = False
+        with self._state_lock:
+            changed = status != self._server_update_status
+            self._server_update_status = status
+            arm = (
+                changed
+                and status.verdict == VERDICT_UPDATE_AVAILABLE
+                and self._settings.serverUpdate.enabled
+                and self._settings.serverUpdate.autoUpdateOnStop
+                # An automatic update no steamcmd could run is not armed: the
+                # settings refuse that combination, and an armed queue here
+                # would only produce a download that must fail.
+                and bool((self._settings.serverUpdate.steamcmdPath or "").strip())
+                and not self._update_queued
+                and not self._update_running
+            )
+            if arm:
+                self._update_queued = True
+        if not changed and not arm:
+            return []
+        if arm:
+            logging.info(
+                "A PalServer build update was detected and queued; it runs when "
+                "the server next stops (the queue does not survive a restart)"
+            )
+        self._publish_server_update()
+        return []
+
+    def set_update_applied_listener(self, listener: Optional[Callable]):
+        """Called (without the state lock) after an update was applied."""
+        with self._state_lock:
+            self._update_applied_listener = listener
+
+    def _publish_server_update(self):
+        self._publish_outside_state_lock(
+            Event.SERVER_UPDATE,
+            lambda revision: {
+                "revision": revision,
+                "queued": self._update_queued,
+                "running": self._update_running,
+            },
+        )
+
+    def _handle_server_update_command(self, command: ServerUpdateCommand):
+        """Accept an update request: run it now, queue it, or refuse it."""
+        request = None
+        with self._state_lock:
+            steamcmd_path = self._settings.serverUpdate.steamcmdPath
+            if not self._settings.serverUpdate.enabled:
+                command.ok = False
+                command.reason = "serverUpdate.enabled is off"
+                logging.warning("Server update requested while serverUpdate is off")
+            elif self._update_running:
+                command.ok = False
+                command.reason = "an update is already running"
+            elif self._update_queued:
+                command.ok = False
+                command.reason = "an update is already queued"
+            elif not steamcmd_path.strip():
+                command.ok = False
+                command.reason = "serverUpdate.steamcmdPath is not set"
+                logging.warning(
+                    "Server update requested without serverUpdate.steamcmdPath"
+                )
+            else:
+                self._update_queued = True
+                request = self._take_pending_update_locked()
+                command.ok = True
+                command.queued = request is None
+                if request is None:
+                    logging.info(
+                        "Server update queued; it runs when the server next "
+                        "stops (the queue does not survive a restart)"
+                    )
+        self._publish_server_update()
+        command.result = command.ok
+        command.done.set()
+        return [request] if request is not None else []
+
+    def _handle_server_update_progress(self, sample: ServerUpdateProgress):
+        """Record one download sample; it asks for no outbound work.
+
+        Returns an empty list like every other branch of ``_dispatch_item``,
+        so ``handle()`` can extend its result whatever it dispatched.
+        """
+        with self._state_lock:
+            if sample.generation != self._generation or not self._update_running:
+                return []
+            self._update_progress = {
+                "phase": sample.phase,
+                "percent": sample.percent,
+                "bytesDone": sample.bytes_done,
+                "bytesTotal": sample.bytes_total,
+                "elapsedSeconds": sample.elapsed_seconds,
+            }
+        self._publish_server_update()
+        return []
+
+    def _handle_server_update_result(self, result: ServerUpdateResult):
+        recheck = False
+        with self._state_lock:
+            self._update_running = False
+            self._update_queued = False
+            self._update_progress = None
+            if result.ok:
+                self._update_error = None
+                self._update_last_failed = False
+                recheck = self._update_applied_listener is not None
+            else:
+                self._update_error = result.error or "the update failed"
+                # A retry after a failure verifies the files steamcmd wrote.
+                self._update_last_failed = True
+        if result.ok:
+            logging.info("PalServer build update applied")
+        else:
+            logging.warning(f"PalServer build update failed: {result.error}")
+        self._publish_server_update()
+        if recheck:
+            # The installed build just changed: re-read it without waiting
+            # out the check interval.
+            self._update_applied_listener()
+        return []
+
+    def _take_pending_update_locked(self) -> Optional[ServerUpdateRequest]:
+        """Arm the queued update for the STOPPED state, at most once.
+
+        Clears the queue flag when it takes the request, so a queued update
+        fires exactly once no matter who stopped the server — a manual stop,
+        auto-stop, or the return from a failed update.
+        """
+        if not self._update_queued or self._update_running:
+            return None
+        if self._state != LifecycleState.STOPPED:
+            return None
+        self._update_queued = False
+        self._update_running = True
+        update_settings = self._settings.serverUpdate
+        install_dir = (update_settings.installDir or "").strip()
+        return ServerUpdateRequest(
+            generation=self._generation,
+            # A configured install folder is used verbatim; the derivation
+            # from `palserver.exePath` only runs when none is set.
+            install_dir=install_dir
+            or resolve_update_install_dir(
+                self._settings.palserver.exePath,
+                use_lgsm=self._settings.palserver.useLGSM,
+            ),
+            steamcmd_path=update_settings.steamcmdPath,
+            validate=self._update_last_failed,
+            known_full_total=self._server_update_status.download_bytes,
+        )
+
+    def _pending_update_requests(self) -> list:
+        """The queued update, when the state is STOPPED and one is armed."""
+        with self._state_lock:
+            request = self._take_pending_update_locked()
+        if request is None:
+            return []
+        logging.info("The server is stopped; starting the queued build update")
+        # The queue turning into a download is a committed change like any
+        # other. Without this the dashboard keeps reading "queued" for as long
+        # as the download runs, because the first progress record — the next
+        # thing to announce it — only arrives when steamcmd speaks.
+        self._publish_server_update()
+        return [request]
 
     # ------------------------------------------------------------------
     # Synchronous message handling (lifecycle thread only)
     # ------------------------------------------------------------------
 
     def handle(self, item) -> list:
+        requests = self._dispatch_item(item)
+        # Every handled message re-checks the update queue: a queued update
+        # fires on the first pass that sees STOPPED, whoever committed it.
+        requests.extend(self._pending_update_requests())
+        return requests
+
+    def _dispatch_item(self, item) -> list:  # noqa: PLR0911 - one branch per message
         if isinstance(item, StartCommand):
             return self._handle_start_command(item)
         if isinstance(item, StopCommand):
             return self._handle_stop_command(item)
+        if isinstance(item, ServerUpdateCommand):
+            return self._handle_server_update_command(item)
+        if isinstance(item, ServerUpdateCheck):
+            return self._handle_server_update_check(item)
         if isinstance(item, LaunchResult):
             return self._handle_launch_result(item)
         if isinstance(item, StopResult):
@@ -182,6 +430,10 @@ class Supervisor:
             return self._handle_roster_sample(item)
         if isinstance(item, TelemetrySample):
             return self._handle_telemetry_sample(item)
+        if isinstance(item, ServerUpdateProgress):
+            return self._handle_server_update_progress(item)
+        if isinstance(item, ServerUpdateResult):
+            return self._handle_server_update_result(item)
         logging.warning(f"Ignoring unknown lifecycle observation: {item!r}")
         return []
 
@@ -258,6 +510,17 @@ class Supervisor:
             if self._state != LifecycleState.STOPPED:
                 logging.warning("Palworld Server is already running or starting.")
                 command.result = False
+            elif self._update_running:
+                # SteamCMD is replacing the server's files. Accepting the
+                # start would bump the generation, discard every remaining
+                # progress record of the run, and put a STOPPED server through
+                # STARTING while the download is still writing to it.
+                logging.warning(
+                    "A start was requested while a build update is running; "
+                    "ignoring it until the download finishes"
+                )
+                command.reason = "a PalServer build update is running"
+                command.result = False
             elif self._clock() - self.last_server_started_time < (
                 self.server_starting_cooldown
             ):
@@ -289,13 +552,13 @@ class Supervisor:
         return [ProcessScanRequest(generation)]
 
     def _handle_stop_command(self, command: StopCommand) -> list:
+        requests = []
         with self._state_lock:
             if self._state != LifecycleState.RUNNING:
                 logging.warning(
                     "An attempt to stop the Palworld server was made, but it was not running."
                 )
                 command.result = False
-                request = None
             elif self._clock() - self.last_server_stopped_time < (
                 self.server_stopping_cooldown
             ):
@@ -303,39 +566,51 @@ class Supervisor:
                     "You attempted to restart the server too quickly after stopping it."
                 )
                 command.result = False
-                request = None
             else:
-                request = self._begin_stop_locked()
-                command.result = request is not None
-        if request is not None:
-            self._publish_lifecycle(LifecycleState.STOPPING, request.generation)
+                requests = self._begin_stop_locked()
+                command.result = bool(requests)
+        if requests:
+            self._publish_lifecycle(LifecycleState.STOPPING, requests[-1].generation)
         command.done.set()
-        return [request] if request is not None else []
+        return requests
 
-    def _begin_stop_locked(self) -> Optional[StopRequest]:
+    def _begin_stop_locked(self) -> list:
+        """The stop this state change requests, plus a world save first.
+
+        Both leave through the same dispatch order the process worker runs
+        them in, so a queued update gets its save while the server is still
+        up — the stop that follows takes REST (and the unsaved world) down.
+        """
         identity = self._identity
         if identity is None:
-            return None
+            return []
         self._state = LifecycleState.STOPPING
         self._auto_stop = auto_stop.cancelled(self._auto_stop)
         self._poll_due_at = None
         self._poll_inflight = False
         self._telemetry_due_at = None
         self._telemetry_seq += 1  # invalidate any request interrupted by this stop
-        return StopRequest(self._generation, identity)
+        requests = []
+        if self._update_queued:
+            logging.info(
+                "An update is queued; saving the world before the stop it follows"
+            )
+            requests.append(SaveRequest(self._generation))
+        requests.append(StopRequest(self._generation, identity))
+        return requests
 
     def _begin_stop(self, reason: Optional[str] = None) -> list:
         with self._state_lock:
-            request = self._begin_stop_locked()
-        if request is None:
+            requests = self._begin_stop_locked()
+        if not requests:
             return []
         if reason is not None:
             # The manual path announces itself in PalWorldController; the
             # auto-stop path has no caller there, so it says the same thing
             # here, once, at the moment the stop is committed.
             logging.info(f"Palworld server stop command received: {reason}")
-        self._publish_lifecycle(LifecycleState.STOPPING, request.generation)
-        return [request]
+        self._publish_lifecycle(LifecycleState.STOPPING, requests[-1].generation)
+        return requests
 
     # ------------------------------------------------------------------
     # Observations
@@ -402,6 +677,12 @@ class Supervisor:
                 return []  # a start that has already been resolved
             if self._state != LifecycleState.STARTING:
                 return []
+            update_running = self._update_running
+        if update_running:
+            # The same guard as the start command: never launch over a download
+            # that is rewriting the server's files.
+            logging.warning("Not launching the server: a build update is running")
+            return self._commit_down()
         if result.snapshot.found is not None:
             logging.warning("A Palworld server is already running; adopting it.")
             self._adopt(result.snapshot.found)
@@ -426,6 +707,21 @@ class Supervisor:
         reconcile = False
         with self._state_lock:
             if self._state != LifecycleState.STOPPED:
+                return []
+            if self._update_running:
+                # SteamCMD is replacing the server's files. A PalServer that
+                # appeared now is someone else's — another manager, an LGSM
+                # cron, an administrator — and must not be adopted over the
+                # download: adopting it would commit RUNNING and bump the
+                # generation, so every remaining progress record of the run
+                # would be discarded. The state stays honestly STOPPED and
+                # detection keeps watching, so the server is adopted once the
+                # update has finished.
+                if snapshot.found is not None:
+                    logging.warning(
+                        "A Palworld server appeared while a build update is "
+                        "running; leaving it untracked until the update ends"
+                    )
                 return []
             if snapshot.tracked is not None:
                 if snapshot.found is not None and snapshot.found.matches(

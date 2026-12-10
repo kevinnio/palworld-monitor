@@ -9,6 +9,7 @@ Running all of them on that single worker serialises process changes and keeps
 player-file writes in commit order.
 """
 
+import contextlib
 import logging
 import queue
 import threading
@@ -24,12 +25,17 @@ from src.lifecycle.messages import (
     ProcessSnapshot,
     RosterPersistRequest,
     RosterSample,
+    SaveRequest,
+    ServerUpdateProgress,
+    ServerUpdateRequest,
+    ServerUpdateResult,
     StopRequest,
     StopResult,
     TelemetryRequest,
     TelemetrySample,
 )
 from src.lifecycle.supervisor import Supervisor
+from src.server_update import run_server_update
 
 _SHUTDOWN = object()
 _WORKER_JOIN_TIMEOUT = 5
@@ -49,12 +55,16 @@ class LifecycleRuntime:
         *,
         telemetry_enabled=False,
         player_manager=None,
+        update_runner=None,
     ):
         self._settings = settings
         self.supervisor = supervisor
         self.client = client
         self.process_manager = process_manager
         self.player_manager = player_manager
+        # The build-update run: the real steamcmd invocation by default, an
+        # injectable runner so tests can drive a stand-in binary.
+        self._update_runner = update_runner or run_server_update
 
         self._observations: queue.Queue = queue.Queue()
         self._poll_requests: queue.Queue = queue.Queue()
@@ -66,6 +76,9 @@ class LifecycleRuntime:
         self._started = False
         self._start_lock = threading.Lock()
         self._threads: dict[str, threading.Thread] = {}
+        # The in-flight steamcmd process, so close() can end a stalled
+        # download instead of waiting out its join budget.
+        self._update_process = None
 
         # Bound the time close() waits for a worker; the process worker gets
         # longer because one LGSM launch or stop must finish first.
@@ -136,6 +149,12 @@ class LifecycleRuntime:
                 self._telemetry_requests.put(_SHUTDOWN)
             threads = list(self._threads.items())
 
+        # A download still in flight is ended, not waited out: the process is
+        # registered before the worker reads any output, and the registration
+        # itself ends a process that was spawned after this point, so killing
+        # here covers both sides of the race and the join below returns.
+        self._kill_update_process()
+
         for name, thread in threads:
             if thread is threading.current_thread():
                 continue
@@ -194,6 +213,20 @@ class LifecycleRuntime:
             return False
         return command.result
 
+    def submit_observation(self, item) -> bool:
+        """Hand a message to the lifecycle thread without waiting for an answer.
+
+        Used by work that starts off the lifecycle thread and only has to be
+        committed by it — a finished build check — so that thread stays the
+        only writer and publisher of state. Work that needs a result goes
+        through ``submit_command``.
+        """
+        if not self._started or self._closing.is_set():
+            logging.warning("Controller is not running; observation ignored")
+            return False
+        self._observations.put(item)
+        return True
+
     # ------------------------------------------------------------------
     # Lifecycle thread
     # ------------------------------------------------------------------
@@ -229,7 +262,14 @@ class LifecycleRuntime:
             self._telemetry_requests.put(request)
         elif isinstance(
             request,
-            (LaunchRequest, StopRequest, ProcessScanRequest, RosterPersistRequest),
+            (
+                LaunchRequest,
+                StopRequest,
+                ProcessScanRequest,
+                RosterPersistRequest,
+                SaveRequest,
+                ServerUpdateRequest,
+            ),
         ):
             self._process_requests.put(request)
         else:
@@ -286,6 +326,10 @@ class LifecycleRuntime:
                 self._run_process_scan(request)
             elif isinstance(request, RosterPersistRequest):
                 self._run_roster_write(request)
+            elif isinstance(request, SaveRequest):
+                self._run_save(request)
+            elif isinstance(request, ServerUpdateRequest):
+                self._run_server_update(request)
             else:
                 logging.warning(f"Ignoring unknown process request: {request!r}")
 
@@ -328,6 +372,98 @@ class LifecycleRuntime:
             writer(request.players)
         except Exception:
             logging.exception("Roster persistence failed")
+
+    def _run_server_update(self, request: ServerUpdateRequest):
+        """One build update on the shared process worker, no new thread.
+
+        Progress records go back through the observations queue so the
+        supervisor — the only writer of state — commits and publishes them.
+        The world save ran ahead of this, with the stop request that let the
+        update fire (see ``_run_save``).
+
+        The request is armed from ``STOPPED`` at one generation; the shared
+        worker may reach it later, so the state and generation are checked
+        again before steamcmd is launched. A server that came up in between
+        must not have its files replaced under it.
+        """
+        if (
+            self.supervisor.state != LifecycleState.STOPPED
+            or self.supervisor.generation != request.generation
+        ):
+            logging.warning(
+                "The server is no longer stopped; skipping the queued build update"
+            )
+            self._observations.put(
+                ServerUpdateResult(
+                    request.generation, False, "the server is no longer stopped"
+                )
+            )
+            return
+
+        def report(record):
+            self._observations.put(
+                ServerUpdateProgress(
+                    request.generation,
+                    record.phase,
+                    record.percent,
+                    record.bytes_done,
+                    record.bytes_total,
+                    record.elapsed_seconds,
+                )
+            )
+
+        def register(process):
+            self._update_process = process
+            if self._closing.is_set():
+                # close() began between the spawn and the registration: end
+                # the download instead of leaking an orphan.
+                self._kill_update_process(process)
+
+        try:
+            ok, error = self._update_runner(
+                request.steamcmd_path,
+                request.install_dir,
+                validate=request.validate,
+                progress=report,
+                on_process=register,
+                known_full_total=request.known_full_total,
+            )
+        except Exception:
+            logging.exception("Server update failed")
+            ok, error = False, "the update could not be started"
+        finally:
+            self._update_process = None
+        self._observations.put(ServerUpdateResult(request.generation, ok, error))
+
+    def _run_save(self, request: SaveRequest):
+        """One world save while the server is still up, ahead of its stop.
+
+        Pocketpair documents no final save on shutdown, and the update is the
+        one place a lost world would be blamed on the monitor — so the save
+        rides the process worker's order in front of the stop request, while
+        REST can still confirm it. The save is only the update's own: a
+        failure is non-fatal, the download carries on, and the log names that
+        the save did not confirm.
+        """
+        try:
+            confirmed = self.client.save_server()
+        except Exception:
+            confirmed = False
+            logging.exception("Save before the server update raised")
+        if confirmed:
+            logging.info("Saved the world before the server update")
+        else:
+            logging.warning(
+                "The save before the server update did not confirm; "
+                "continuing with the download"
+            )
+
+    def _kill_update_process(self, process=None):
+        process = process or self._update_process
+        if process is None:
+            return
+        with contextlib.suppress(OSError):
+            process.kill()
 
     def _telemetry_worker(self):
         while not self._closing.is_set():

@@ -159,6 +159,7 @@ class WebServer:
         self.bus.subscribe(Event.LIFECYCLE_CHANGED, self._on_committed)
         self.bus.subscribe(Event.BAN_ADDED, self._on_committed)
         self.bus.subscribe(Event.BAN_REMOVED, self._on_committed)
+        self.bus.subscribe(Event.SERVER_UPDATE, self._on_committed)
         self._subscribed = True
 
     def close(self):
@@ -172,6 +173,7 @@ class WebServer:
         self.bus.unsubscribe(Event.LIFECYCLE_CHANGED, self._on_committed)
         self.bus.unsubscribe(Event.BAN_ADDED, self._on_committed)
         self.bus.unsubscribe(Event.BAN_REMOVED, self._on_committed)
+        self.bus.unsubscribe(Event.SERVER_UPDATE, self._on_committed)
         self._subscribed = False
 
     def _stop_http_server(self):
@@ -438,6 +440,7 @@ class WebServer:
             "index.html",
             web=web,
             autoStop=self._settings.autoStop,
+            serverUpdate=self._settings.serverUpdate,
             # Reconciliation is not control: turning the start/stop buttons off
             # must not take away a dashboard's only path to a converged banlist.
             canSyncBans=bool(self.palworld_controller.can_sync_bans),
@@ -452,12 +455,56 @@ class WebServer:
             f"Server action '{action}' by {current_user.username} from {request.remote_addr}"
         )
         if action == "startServer":
-            self.palworld_controller.start_server()
+            return self._handle_start()
         elif action == "stopServer":
             self.palworld_controller.stop_server()
         elif action == "syncBans":
             return self._handle_sync_bans()
+        elif action == "updateServer":
+            return self._handle_update_server()
         return self._json_state()
+
+    def _handle_start(self):
+        """Start the server, showing a refusal whose reason the operator can use.
+
+        The controller asks the supervisor, which owns the decision. A refusal
+        that carries a reason — a build update is writing the server's files —
+        is reported on the same feedback line every other action uses; an
+        accepted start, or one refused for any other reason, answers exactly as
+        it did before, with no message.
+        """
+        result = self.palworld_controller.start_server()
+        reason = getattr(result, "reason", None)
+        if not reason:
+            return self._json_state()
+        return self._json_state(
+            success=False,
+            message=f"The server cannot start while {reason}.",
+        )
+
+    def _handle_update_server(self):
+        """Handle a request to run (or queue) the PalServer build update."""
+        result = self.palworld_controller.queue_server_update()
+        success = bool(result.ok)
+        return self._json_state(
+            success=success,
+            message=self._update_message(result, success),
+        )
+
+    @staticmethod
+    def _update_message(result, success) -> str:
+        """Present an update request as one line of dashboard feedback."""
+        if not success:
+            reason = getattr(result, "reason", None)
+            if not reason:
+                reason = "the update could not be started"
+            return f"The server update was not started: {reason}."
+        if result.queued:
+            return (
+                "Update queued: it runs when the server next stops, without "
+                "starting it again."
+            )
+        return "Update started."
 
     def _handle_sync_bans(self):
         """Handle a request to converge the server's banlist with its bans."""

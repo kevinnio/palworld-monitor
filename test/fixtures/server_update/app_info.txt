@@ -1,0 +1,40 @@
+2394010
+{
+    "depots"
+    {
+        "branches"
+        {
+            "public"
+            {
+                "buildid"                "12004871"
+                "betadepots"             "12004870"
+                "timeupdated"            "1735856976"
+                "gcboundingbox"          "1"
+            }
+        }
+    }
+    "config"
+    {
+        "installdir"             "PalServer"
+    }
+    "otherapp"
+    {
+        "230410"
+        {
+            "depots"
+            {
+                "branches"
+                {
+                    "public"
+                    {
+                        "buildid"        "9999999"
+                    }
+                }
+            }
+        }
+    }
+    "common"
+    {
+        "name"                   "Palworld"
+    }
+}

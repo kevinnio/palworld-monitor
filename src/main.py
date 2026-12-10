@@ -32,6 +32,7 @@ from src.web_server import WebServer
 from src.shutdown import install_signal_handlers
 from src.auto_start import AutoStartManager
 from src.update_check import start_update_check
+from src.server_update import start_server_update_monitor
 
 SETTINGS_FILE_NAME = "settings.yaml"
 APP_DIR_ENV = "PALWORLD_MONITOR_APP_DIR"
@@ -235,6 +236,16 @@ def main():
     # with a short timeout, so boot never waits on the network.
     if settings.updateCheck.enabled:
         start_update_check()
+
+    # The PalServer build check runs on its own background timer, the same way:
+    # one check shortly after startup, then every `serverUpdate.checkInterval`.
+    # The controller re-checks right after an applied update, so the card
+    # reflects the new build without waiting out the interval.
+    if settings.serverUpdate.enabled:
+        update_monitor = start_server_update_monitor(
+            settings, palworld_controller.report_server_update_status
+        )
+        palworld_controller.set_server_update_monitor(update_monitor)
 
     run_app(palworld_controller, process_manager, bus, settings)
 

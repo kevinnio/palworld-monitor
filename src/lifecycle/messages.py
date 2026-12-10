@@ -118,6 +118,75 @@ class ProcessScanResult:
 
 
 @dataclass(frozen=True)
+class ServerUpdateRequest:
+    """Run the PalServer build update: steamcmd against one install dir.
+
+    Carries the generation it was armed under, the folder ``+force_install_dir``
+    points at, the steamcmd binary, and whether this attempt verifies the files
+    (a retry after a failure does, a first attempt does not).
+    ``known_full_total`` is the newest build's full download size from the
+    build check: the runner uses it only for an install folder that has no
+    appmanifest, because an update transfers just the changed chunks.
+    """
+
+    generation: int
+    install_dir: str
+    steamcmd_path: str
+    validate: bool
+    known_full_total: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class ServerUpdateCheck:
+    """One finished build check, for the lifecycle thread to commit.
+
+    The check runs on its own timer thread; its result travels here so only
+    the lifecycle thread writes the status and publishes it, in the same order
+    every other committed change is announced. The fields are the check's
+    plain values, so this module stays free of application types.
+    """
+
+    installed_build: Optional[int] = None
+    latest_build: Optional[int] = None
+    check_failed: bool = False
+    verdict: str = "unknown"
+    download_bytes: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class ServerUpdateProgress:
+    """One progress record, from steamcmd's output or the staged download."""
+
+    generation: int
+    phase: str
+    percent: Optional[float]
+    bytes_done: Optional[int]
+    bytes_total: Optional[int]
+    elapsed_seconds: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class ServerUpdateResult:
+    """The outcome of an update run, tagged with the generation it started under."""
+
+    generation: int
+    ok: bool
+    error: Optional[str]
+
+
+@dataclass(frozen=True)
+class SaveRequest:
+    """Save the world once before a stop an update will follow.
+
+    Pocketpair documents no final save on shutdown, so the save has to be
+    issued while the server is still up — ahead of the stop request, not
+    after the commit, when REST is already gone.
+    """
+
+    generation: int
+
+
+@dataclass(frozen=True)
 class StopRequest:
     generation: int
     identity: ProcessIdentity
@@ -137,8 +206,31 @@ class Command:
 
 
 class StartCommand(Command):
-    pass
+    """Operator request to start the server.
+
+    The supervisor fills *reason* when a refusal has something the operator can
+    act on — a build update is writing the server's files — so the dashboard
+    can say why without deciding whether the start may proceed.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.reason = None
 
 
 class StopCommand(Command):
     pass
+
+
+class ServerUpdateCommand(Command):
+    """Operator request: run the PalServer build update, now or on the next stop.
+
+    The supervisor fills *ok* and *queued* (and *reason* on a refusal) so the
+    web layer can report what happened without deciding anything itself.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.ok = False
+        self.queued = False
+        self.reason = None

@@ -107,11 +107,11 @@ class TestLifecycleRuntime:
         runtime, supervisor, client, pm, _bus = runtime_env
         uptime_calls = []
 
-        def get_server_uptime():
+        def get_server_uptime(**_kwargs):
             uptime_calls.append(1)
             return 90
 
-        client.get_server_info = lambda: ("v1.0.4", "Palpagos")
+        client.get_server_info = lambda **_kwargs: ("v1.0.4", "Palpagos")
         client.get_server_uptime = get_server_uptime
         pm.found = ProcessIdentity(1001, 10.0)
         pm.alive.add(pm.found.pid)
