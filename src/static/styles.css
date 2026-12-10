@@ -298,6 +298,19 @@ button, input { font: inherit; }
 }
 .update-progress-text { font: 600 12px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
 .update-btn { width: 100%; }
+.update-card-version { color: var(--accent); }
+.monitor-update-link {
+    display: inline-flex; align-items: center; gap: 6px; justify-self: start;
+    color: var(--accent); font-size: 13px; font-weight: 650;
+    text-underline-offset: 3px;
+}
+.monitor-update-link .icon { width: 15px; height: 15px; }
+.monitor-update-notes { font-size: 13px; color: var(--muted); }
+.monitor-update-notes summary { cursor: pointer; font-weight: 650; }
+.monitor-update-notes-text {
+    margin-top: 8px; font-size: 13px; color: var(--muted);
+    white-space: pre-line; overflow-wrap: anywhere;
+}
 
 .confirm-dialog {
     padding: 0; border: 1px solid var(--line); border-radius: 16px;

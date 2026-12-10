@@ -61,6 +61,9 @@ class FakeWebServer:
     def is_serving(self):
         return self._serving
 
+    def set_monitor_update(self, notice):
+        self.monitor_update = notice
+
     def close(self):
         self.closed = True
 
@@ -223,15 +226,18 @@ class TestSettingsMessages:
 
 
 class TestUpdateCheckFlag:
-    def test_enabled_calls_the_check_once(self, startup, settings):
-        """updateCheck.enabled: true — one release check, off the startup path."""
+    def test_enabled_starts_and_closes_the_check_worker(self, startup, settings):
+        """updateCheck.enabled: true — a worker checks off the startup path."""
         settings.updateCheck.enabled = True
 
         main_module.main()
 
-        startup.update_check.assert_called_once()
+        startup.update_check.assert_called_once_with(
+            settings, startup.web_server.set_monitor_update
+        )
+        startup.update_check.return_value.close.assert_called_once()
 
-    def test_disabled_never_calls_the_check(self, startup, settings):
+    def test_disabled_never_starts_the_check(self, startup, settings):
         """updateCheck.enabled: false — no release check at boot."""
         settings.updateCheck.enabled = False
 

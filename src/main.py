@@ -232,11 +232,6 @@ def main():
     )
     palworld_controller.start()
 
-    # A newer release is checked once, off the startup path: a daemon thread
-    # with a short timeout, so boot never waits on the network.
-    if settings.updateCheck.enabled:
-        start_update_check()
-
     # The PalServer build check runs on its own background timer, the same way:
     # one check shortly after startup, then every `serverUpdate.checkInterval`.
     # The controller re-checks right after an applied update, so the card
@@ -279,18 +274,22 @@ def run_app(
             auto_start_manager.listen_palworld_access()
 
     web_server = None
+    update_check_worker = None
     stop_requested = threading.Event()
 
     def close_app():
         """Release the app in the order it owns, leaving the game server alone.
 
-        Stop refreshing the dashboard, hand the game port back so a client
-        reaches the server directly, then stop the lifecycle workers, which waits
-        for a start or a stop already in flight. Stopping PalServer is the
-        server's own business: auto-stop does that while the monitor is running,
-        and a server left running after the monitor goes is the operator's
-        choice, not something a monitor exit decides.
+        End the release check first, so a notice cannot land in a dashboard
+        that is closing; then stop refreshing the dashboard, hand the game port
+        back so a client reaches the server directly, and stop the lifecycle
+        workers, which waits for a start or a stop already in flight. Stopping
+        PalServer is the server's own business: auto-stop does that while the
+        monitor is running, and a server left running after the monitor goes is
+        the operator's choice, not something a monitor exit decides.
         """
+        if update_check_worker is not None:
+            update_check_worker.close()
         if web_server is not None:
             web_server.close()
         if auto_start_manager is not None:
@@ -306,9 +305,17 @@ def run_app(
         if settings.web.enabled:
             print_web_link(settings.web.port)
             web_server = WebServer(palworld_controller, bus=bus, settings=settings)
+            # The release check is web state: a notice it finds goes straight to
+            # the dashboard, which merges it into the snapshots it serves.
+            if settings.updateCheck.enabled:
+                update_check_worker = start_update_check(
+                    settings, web_server.set_monitor_update
+                )
             web_server.start()
             wait_until_closed(stop_requested, web_server)
         else:
+            if settings.updateCheck.enabled:
+                update_check_worker = start_update_check(settings)
             wait_for_shutdown(stop_requested)
     finally:
         close_app_once()

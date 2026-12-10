@@ -1,7 +1,8 @@
-"""Tests for the one-shot release check in src/update_check.py."""
+"""Tests for the background release check in src/update_check.py."""
 
 import logging
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -9,10 +10,15 @@ import pytest
 from src.cli import apply_overrides, parse_args
 from src.settings import Settings
 from src.update_check import (
+    MAX_NOTES_CHARS,
+    NOTES_TRUNCATED_MARKER,
     RELEASES_API_TIMEOUT_SECONDS,
+    UpdateCheckWorker,
     UpdateNotice,
+    release_notes,
     check_for_update,
     fetch_latest_release,
+    github_release_url,
     newer_release,
     releases_url,
 )
@@ -34,9 +40,12 @@ class FakeResponse:
 
 
 def release_json(
-    tag, url="https://github.com/kevinnio/palworld-monitor/releases/tag/xyz"
+    tag, url="https://github.com/kevinnio/palworld-monitor/releases/tag/xyz", body=None
 ):
-    return {"tag_name": tag, "html_url": url}
+    data = {"tag_name": tag, "html_url": url}
+    if body is not None:
+        data["body"] = body
+    return data
 
 
 def fake_get(data=None, error=None):
@@ -48,6 +57,15 @@ def fake_get(data=None, error=None):
 
     get.calls = []
     return get
+
+
+def notice(latest="v0.6.0", notes=""):
+    return UpdateNotice(
+        current="v0.5.0",
+        latest=latest,
+        url=f"https://github.com/kevinnio/palworld-monitor/releases/tag/{latest}",
+        notes=notes,
+    )
 
 
 class TestNewerRelease:
@@ -96,11 +114,86 @@ class TestNewerRelease:
         assert newer_release("v0.5.0", latest) is False
 
 
+class TestReleaseNotes:
+    def test_plain_body_is_kept(self):
+        assert release_notes("Fixes\nand polish") == "Fixes\nand polish"
+
+    @pytest.mark.parametrize("body", [None, 123, 4.5, {"nested": 1}, ["notes"]])
+    def test_missing_or_non_string_body_is_empty(self, body):
+        assert release_notes(body) == ""
+
+    def test_windows_line_endings_are_normalised(self):
+        assert release_notes("one\r\ntwo\rthree") == "one\ntwo\nthree"
+
+    def test_whitespace_is_trimmed(self):
+        assert release_notes("  \n notes \n ") == "notes"
+
+    def test_long_body_is_cut_at_a_line_boundary_with_a_marker(self):
+        body = "\n".join(f"line {number}" for number in range(2000))
+        notes = release_notes(body)
+
+        assert notes.endswith(NOTES_TRUNCATED_MARKER)
+        assert len(notes) <= MAX_NOTES_CHARS + len(NOTES_TRUNCATED_MARKER)
+        # The last kept line is whole: nothing is cut mid-line.
+        kept = notes[: -len(NOTES_TRUNCATED_MARKER)].rstrip()
+        assert kept.split("\n")[-1].startswith("line ")
+        assert not kept.split("\n")[-1].endswith("line")
+
+    def test_a_body_at_the_cap_is_untouched(self):
+        body = "x" * MAX_NOTES_CHARS
+        assert release_notes(body) == body
+
+    def test_a_long_single_line_is_still_bounded(self):
+        notes = release_notes("x" * (MAX_NOTES_CHARS * 2))
+        assert notes.endswith(NOTES_TRUNCATED_MARKER)
+        assert len(notes) <= MAX_NOTES_CHARS + len(NOTES_TRUNCATED_MARKER)
+
+
+class TestGithubReleaseUrl:
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://github.com/kevinnio/palworld-monitor/releases/tag/v0.7.0",
+            "https://github.com/owner/repo",
+        ],
+    )
+    def test_github_https_urls_are_kept(self, url):
+        assert github_release_url(url) == url
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://github.com/owner/repo",
+            "https://example.com/release",
+            "https://github.com.evil.test/owner/repo",
+            "https://github.com/owner/repo?x=1 2",
+            "https://github.com/owner/<repo>",
+            "",
+            None,
+            123,
+        ],
+    )
+    def test_anything_else_has_no_link(self, url):
+        assert github_release_url(url) is None
+
+
 class TestFetchLatestRelease:
-    def test_returns_tag_and_url(self):
+    def test_returns_tag_url_and_notes(self):
+        get = fake_get(data=release_json("v0.6.0", body="What changed"))
+        release = fetch_latest_release("kevinnio/palworld-monitor", get=get)
+        assert release.tag == "v0.6.0"
+        assert release.url == release_json("v0.6.0")["html_url"]
+        assert release.notes == "What changed"
+
+    def test_missing_body_is_empty_notes(self):
         get = fake_get(data=release_json("v0.6.0"))
-        tag, url = fetch_latest_release("kevinnio/palworld-monitor", get=get)
-        assert (tag, url) == ("v0.6.0", release_json("v0.6.0")["html_url"])
+        release = fetch_latest_release("kevinnio/palworld-monitor", get=get)
+        assert release.notes == ""
+
+    def test_non_string_body_is_empty_notes(self):
+        get = fake_get(data=release_json("v0.6.0", body={"nested": 1}))
+        release = fetch_latest_release("kevinnio/palworld-monitor", get=get)
+        assert release.notes == ""
 
     def test_uses_a_short_timeout(self):
         get = fake_get(data=release_json("v0.6.0"))
@@ -114,53 +207,32 @@ class TestFetchLatestRelease:
 
     def test_offline_failure_returns_no_release(self):
         get = fake_get(error=ConnectionError("offline"))
-        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (
-            None,
-            None,
-        )
+        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) is None
 
     def test_rate_limit_returns_no_release(self):
         error = Exception("429 Too Many Requests")
         get = fake_get(error=error)
-        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (
-            None,
-            None,
-        )
+        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) is None
 
     def test_malformed_body_returns_no_release(self):
         get = fake_get(data=["not", "a", "release"])
-        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (
-            None,
-            None,
-        )
+        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) is None
 
     @pytest.mark.parametrize("tag", [123, 4.5, {"nested": 1}, ["v0.6.0"], None])
     def test_non_string_tag_name_is_rejected(self, tag):
         get = fake_get(data={"tag_name": tag, "html_url": "https://example.com"})
-        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (
-            None,
-            None,
-        )
+        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) is None
 
     @pytest.mark.parametrize("url", [123, {"nested": 1}, ["https://example.com"], None])
     def test_non_string_url_is_rejected(self, url):
         get = fake_get(data={"tag_name": "v0.6.0", "html_url": url})
-        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (
-            None,
-            None,
-        )
+        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) is None
 
     def test_blank_string_fields_are_rejected(self):
         get = fake_get(data={"tag_name": "   ", "html_url": "https://example.com"})
-        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (
-            None,
-            None,
-        )
+        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) is None
         get = fake_get(data={"tag_name": "v0.6.0", "html_url": "  "})
-        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (
-            None,
-            None,
-        )
+        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) is None
 
     def test_exactly_one_request_is_made_per_check(self):
         get = fake_get(data=release_json("v0.6.0"))
@@ -184,17 +256,18 @@ class TestFetchLatestRelease:
 
 
 class TestCheckForUpdate:
-    def test_reports_a_newer_release(self):
-        get = fake_get(data=release_json("v0.6.0"))
-        notice = check_for_update(
+    def test_reports_a_newer_release_with_its_notes(self):
+        get = fake_get(data=release_json("v0.6.0", body="Fixes and polish"))
+        result = check_for_update(
             current_version="v0.5.0",
             repo="kevinnio/palworld-monitor",
             get=get,
         )
-        assert notice == UpdateNotice(
+        assert result == UpdateNotice(
             current="v0.5.0",
             latest="v0.6.0",
             url=release_json("v0.6.0")["html_url"],
+            notes="Fixes and polish",
         )
 
     @pytest.mark.parametrize("latest", ["v0.5.0", "v0.4.0"])
@@ -234,72 +307,201 @@ class TestCheckForUpdate:
         assert get.calls == []
 
 
-class TestStartUpdateCheck:
-    def test_logs_the_notice_on_a_background_thread(self, caplog, monkeypatch):
-        from src import update_check
+class TestUpdateCheckWorker:
+    """The loop is driven by an injected check and a moment-long interval."""
 
-        def fake_check(repo=None):
-            return UpdateNotice(
-                current="v0.5.0",
-                latest="v0.6.0",
-                url="https://github.com/kevinnio/palworld-monitor/releases/tag/v0.6.0",
-            )
-
-        monkeypatch.setattr(update_check, "check_for_update", fake_check)
-        monkeypatch.setattr(
-            update_check, "get_release_repo", lambda: "kevinnio/palworld-monitor"
+    def _worker(self, settings, check, published=None, interval=0.01, **kwargs):
+        published = published if published is not None else []
+        worker = UpdateCheckWorker(
+            settings,
+            published.append,
+            check=check,
+            interval=interval,
+            **kwargs,
         )
+        return worker, published
+
+    @staticmethod
+    def _wait_until(predicate, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.01)
+        return predicate()
+
+    def test_checks_at_startup_and_again_after_the_interval(self, settings):
+        calls = []
+
+        def check():
+            calls.append(1)
+
+        worker, _ = self._worker(settings, check)
+        worker.start()
+        assert self._wait_until(lambda: len(calls) >= 3)
+        worker.close(timeout=5)
+
+        assert not worker.thread.is_alive()
+        assert len(calls) >= 3
+
+    def test_publishes_once_per_new_release_tag(self, settings, caplog):
+        calls = []
+
+        def check():
+            calls.append(1)
+            return notice("v0.6.0")
+
+        worker, published = self._worker(settings, check)
         with caplog.at_level(logging.INFO):
-            thread = update_check.start_update_check()
-            thread.join(timeout=5)
+            worker.start()
+            assert self._wait_until(lambda: len(calls) >= 3)
+            worker.close(timeout=5)
 
-        assert not thread.is_alive()
-        assert "v0.5.0" in caplog.text
-        assert "v0.6.0" in caplog.text
+        assert len(published) == 1
+        assert caplog.text.count("A newer monitor release is available") == 1
 
-    def test_startup_is_not_blocked_by_the_request(self, monkeypatch):
-        from src import update_check
+    def test_a_new_tag_publishes_again(self, settings):
+        calls = []
 
+        def check():
+            calls.append(1)
+            if len(calls) == 1:
+                return notice("v0.6.0")
+            return notice("v0.7.0")
+
+        worker, published = self._worker(settings, check)
+        worker.start()
+        assert self._wait_until(lambda: len(published) == 2)
+        worker.close(timeout=5)
+
+        assert [item.latest for item in published] == ["v0.6.0", "v0.7.0"]
+
+    def test_a_failed_check_keeps_the_last_notice(self, settings):
+        calls = []
+
+        def check():
+            calls.append(1)
+            if len(calls) == 1:
+                return notice("v0.6.0")
+            raise ConnectionError("offline")
+
+        worker, published = self._worker(settings, check)
+        worker.start()
+        assert self._wait_until(lambda: len(calls) >= 3)
+        worker.close(timeout=5)
+
+        assert [item.latest for item in published] == ["v0.6.0"]
+        assert worker.notice.latest == "v0.6.0"
+
+    def test_an_up_to_date_tick_keeps_the_last_notice(self, settings):
+        calls = []
+
+        def check():
+            calls.append(1)
+            if len(calls) == 1:
+                return notice("v0.6.0")
+            return None
+
+        worker, published = self._worker(settings, check)
+        worker.start()
+        assert self._wait_until(lambda: len(published) == 1)
+        assert self._wait_until(lambda: len(calls) >= 3)
+        worker.close(timeout=5)
+
+        assert worker.notice.latest == "v0.6.0"
+
+    def test_close_returns_promptly_while_a_check_is_in_flight(self, settings):
+        entered = threading.Event()
+        release = threading.Event()
+
+        def check():
+            entered.set()
+            release.wait(10)
+
+        worker, _ = self._worker(settings, check)
+        worker.start()
+        assert entered.wait(5)
+
+        started = time.monotonic()
+        worker.close(timeout=0.2)
+        elapsed = time.monotonic() - started
+
+        assert elapsed < 1.0
+        release.set()
+        worker.thread.join(5)
+        assert not worker.thread.is_alive()
+
+    def test_a_check_that_finishes_after_close_is_not_published(self, settings):
+        entered = threading.Event()
+        release = threading.Event()
+        published = []
+
+        def check():
+            entered.set()
+            release.wait(10)
+            return notice("v0.6.0")
+
+        worker = UpdateCheckWorker(
+            settings, published.append, check=check, interval=0.01
+        )
+        worker.start()
+        assert entered.wait(5)
+
+        worker.close(timeout=0.2)
+        release.set()
+        worker.thread.join(5)
+
+        assert published == []
+
+    def test_a_raising_notice_handler_never_stops_the_loop(self, settings, monkeypatch):
+        def handler(item):
+            raise RuntimeError("dashboard is gone")
+
+        calls = []
+        worker = UpdateCheckWorker(
+            settings,
+            handler,
+            check=lambda: calls.append(1) or notice("v0.6.0"),
+            interval=0.01,
+        )
+        worker.start()
+        assert self._wait_until(lambda: len(calls) >= 2)
+        worker.close(timeout=5)
+
+    def test_startup_is_not_blocked_by_the_request(self, settings):
         entered = threading.Event()
         unblock = threading.Event()
 
-        def blocking_check(repo=None):
+        def blocking_check():
             entered.set()
             unblock.wait(timeout=5)
 
-        monkeypatch.setattr(update_check, "check_for_update", blocking_check)
-        monkeypatch.setattr(
-            update_check, "get_release_repo", lambda: "kevinnio/palworld-monitor"
-        )
-        update_check.start_update_check()
-        assert entered.wait(timeout=5)
-        # start_update_check already returned while the request is still blocked.
+        worker, _ = self._worker(settings, blocking_check)
+        worker.start()
+        assert entered.wait(5)
+        # start() already returned while the request is still blocked.
         assert not unblock.is_set()
         unblock.set()
-
-    def test_a_failing_check_never_raises_or_logs_a_traceback(
-        self, monkeypatch, capsys
-    ):
-        from src import update_check
-
-        def failing_check(repo=None):
-            raise RuntimeError("should be swallowed")
-
-        monkeypatch.setattr(update_check, "check_for_update", failing_check)
-        monkeypatch.setattr(
-            update_check, "get_release_repo", lambda: "kevinnio/palworld-monitor"
-        )
-        thread = update_check.start_update_check()
-        thread.join(timeout=5)
-        assert not thread.is_alive()
-
-        # The exception is swallowed inside the thread: nothing reaches stderr.
-        assert "Traceback" not in capsys.readouterr().err
+        worker.close(timeout=5)
 
 
 class TestSettingsIntegration:
-    def test_update_check_defaults_on(self):
-        assert Settings().updateCheck.enabled is True
+    def test_update_check_defaults_on_and_daily(self):
+        settings = Settings()
+        assert settings.updateCheck.enabled is True
+        assert settings.updateCheck.checkInterval == 86400
+
+    def test_the_interval_has_a_sixty_second_floor(self):
+        settings = Settings()
+        settings.updateCheck.checkInterval = 59
+        errors = []
+        settings.updateCheck.validate(errors)
+        assert any("updateCheck.checkInterval" in error for error in errors)
+
+        settings.updateCheck.checkInterval = 60
+        errors = []
+        settings.updateCheck.validate(errors)
+        assert not any("updateCheck.checkInterval" in error for error in errors)
 
     def test_yaml_disables_the_check(self, tmp_path):
         path = tmp_path / "settings.yaml"
@@ -307,6 +509,13 @@ class TestSettingsIntegration:
         settings = Settings()
         settings.readSettings(str(path))
         assert settings.updateCheck.enabled is False
+
+    def test_yaml_sets_the_interval(self, tmp_path):
+        path = tmp_path / "settings.yaml"
+        path.write_text("updateCheck:\n  checkInterval: 3600\n", encoding="utf-8")
+        settings = Settings()
+        settings.readSettings(str(path))
+        assert settings.updateCheck.checkInterval == 3600
 
     def test_flag_disables_the_check(self):
         settings = Settings()

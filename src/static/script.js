@@ -29,6 +29,8 @@ const byId = id => document.getElementById(id);
 
 const COPY_ICON_SVG = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 const CHECK_ICON_SVG = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>';
+const MONITOR_ICON_SVG = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8m-4-4v4"/></svg>';
+const ARROW_ICON_SVG = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h15m-6-6 6 6-6 6"/></svg>';
 const SERVER_BUSY_LABELS = { startServer: 'Starting…', stopServer: 'Stopping…', getStatus: 'Refreshing…', syncBans: 'Syncing…', updateServer: 'Updating…' };
 const PLAYER_BUSY_LABELS = { Kick: 'Kicking…', Ban: 'Banning…', Unban: 'Unbanning…' };
 const COMPLETED_VERBS = { Kick: 'kicked', Ban: 'banned', Unban: 'unbanned' };
@@ -53,6 +55,7 @@ function applySnapshot(data, autoStop) {
     updateServerNameUI(data.palServerName);
     updatePlayerInfoUI(data);
     renderServerUpdate(data.serverUpdate);
+    renderMonitorUpdate(data.monitorUpdate);
     byId('palServerVersion').textContent = data.palServerVersion || '—';
     updateLiveCounters();
     byId('lastUpdatedText').textContent = new Date().toLocaleTimeString();
@@ -135,6 +138,106 @@ function renderServerUpdate(info) {
         !info.queued &&
         !running;
     setVisible('updateServerBtn', offer);
+}
+
+function monitorReleaseUrl(url) {
+    if (typeof url !== 'string') return null;
+    const text = url.trim();
+    return /^https:\/\/github\.com\/[^\s"'<>]+$/i.test(text) ? text : null;
+}
+
+function buildMonitorReleaseLink(href) {
+    const link = document.createElement('a');
+    link.className = 'monitor-update-link';
+    link.href = href;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.innerHTML = `View release ${ARROW_ICON_SVG}`;
+    return link;
+}
+
+function buildMonitorNotes(notes) {
+    const details = document.createElement('details');
+    details.className = 'monitor-update-notes';
+    const summary = document.createElement('summary');
+    summary.textContent = "What's new";
+    const body = document.createElement('p');
+    body.className = 'monitor-update-notes-text';
+    body.textContent = notes;
+    details.append(summary, body);
+    return details;
+}
+
+function buildMonitorUpdateCard(info) {
+    const card = document.createElement('div');
+    card.id = 'monitorUpdateCard';
+    card.className = 'update-card';
+
+    const heading = document.createElement('div');
+    heading.className = 'update-card-heading';
+    heading.innerHTML = `${MONITOR_ICON_SVG} Monitor`;
+    card.appendChild(heading);
+
+    const text = document.createElement('p');
+    text.className = 'update-card-text';
+    text.append('Version ');
+    const version = document.createElement('strong');
+    version.className = 'update-card-version';
+    version.textContent = typeof info.latest === 'string' ? info.latest : '';
+    text.append(version, ' is available.');
+    card.appendChild(text);
+
+    const href = monitorReleaseUrl(info.url);
+    if (href) card.appendChild(buildMonitorReleaseLink(href));
+
+    const notes = typeof info.notes === 'string' ? info.notes : '';
+    if (notes) card.appendChild(buildMonitorNotes(notes));
+    return card;
+}
+
+// The release card is web state, so a page that is open when the check worker
+// finds a release re-renders it from the snapshot; there is no "up to date"
+// state, and no card at all without a notice.
+function renderMonitorUpdate(info) {
+    const slot = byId('monitorUpdateSlot');
+    if (!slot) return;
+    const card = byId('monitorUpdateCard');
+    if (!info) {
+        if (card) card.remove();
+        return;
+    }
+    if (!card) {
+        slot.appendChild(buildMonitorUpdateCard(info));
+        return;
+    }
+
+    const latest = typeof info.latest === 'string' ? info.latest : '';
+    const version = card.querySelector('.update-card-version');
+    if (version && version.textContent !== latest) version.textContent = latest;
+
+    const href = monitorReleaseUrl(info.url);
+    let link = card.querySelector('.monitor-update-link');
+    if (!href) {
+        if (link) link.remove();
+    } else if (!link) {
+        card.insertBefore(
+            buildMonitorReleaseLink(href),
+            card.querySelector('.monitor-update-notes')
+        );
+    } else if (link.getAttribute('href') !== href) {
+        link.href = href;
+    }
+
+    const notes = typeof info.notes === 'string' ? info.notes : '';
+    let details = card.querySelector('.monitor-update-notes');
+    if (!notes) {
+        if (details) details.remove();
+    } else if (!details) {
+        card.appendChild(buildMonitorNotes(notes));
+    } else {
+        const body = details.querySelector('.monitor-update-notes-text');
+        if (body && body.textContent !== notes) body.textContent = notes;
+    }
 }
 
 function formatDuration(seconds) {

@@ -1,9 +1,15 @@
-"""One-shot check at startup for a newer monitor release on GitHub.
+"""A background check for a newer monitor release on GitHub.
 
-Runs on a daemon thread with a short timeout, so it never blocks or delays
-startup, and it never raises: offline, rate-limited, and malformed responses
-all resolve to no notice. Exactly one request to the public releases API, with
-no identifiers and no telemetry.
+The check runs at startup and then once per ``updateCheck.checkInterval``, on a
+daemon thread with a short timeout, so it never blocks or delays startup. It
+never raises: offline, rate-limited, and malformed responses all resolve to no
+notice, and a failed request keeps the last notice the worker published. Exactly
+one request to the public releases API per check, with no identifiers and no
+telemetry.
+
+A notice carries the release notes as plain text, so the dashboard can show what
+changed without fetching anything itself. Publishing is silent unless the notice
+appears or points at a different release tag.
 """
 
 import logging
@@ -20,14 +26,33 @@ logger = logging.getLogger(__name__)
 
 RELEASES_API_TIMEOUT_SECONDS = 5.0
 
+# Release notes are shown in a details element, not stored: enough to describe a
+# release, bounded so one oversized body cannot fill the dashboard snapshot.
+MAX_NOTES_CHARS = 4000
+NOTES_TRUNCATED_MARKER = "\n\n… (release notes truncated)"
+
+# How long close() waits for the check thread to notice the stop, so a release
+# check still waiting on its HTTP timeout cannot hold shutdown.
+DEFAULT_CLOSE_TIMEOUT_SECONDS = 2.0
+
+
+@dataclass(frozen=True)
+class LatestRelease:
+    """The newest release the API reports: its tag, page, and notes."""
+
+    tag: str
+    url: str
+    notes: str = ""
+
 
 @dataclass(frozen=True)
 class UpdateNotice:
-    """A newer release, with the running version and where to get it."""
+    """A newer release, with the running version, where to get it, and notes."""
 
     current: str
     latest: str
     url: str
+    notes: str = ""
 
 
 def releases_url(repo: str) -> str:
@@ -37,6 +62,41 @@ def releases_url(repo: str) -> str:
         "https://api.github.com/repos/"
         f"{quote(owner, safe='')}/{quote(name, safe='')}/releases/latest"
     )
+
+
+def release_notes(body) -> str:
+    """The release body as plain text, capped at a line boundary.
+
+    A missing or non-string body is empty notes, never a failed notice. The
+    response's line endings are normalised, and a body that exceeds the cap is
+    cut at the last complete line before it, with a marker saying so.
+    """
+    if not isinstance(body, str):
+        return ""
+    text = body.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(text) <= MAX_NOTES_CHARS:
+        return text
+    cut = text[:MAX_NOTES_CHARS]
+    boundary = cut.rfind("\n")
+    if boundary > 0:
+        cut = cut[:boundary]
+    return cut.rstrip() + NOTES_TRUNCATED_MARKER
+
+
+def github_release_url(url):
+    """*url* when it is an https://github.com/ page, else None.
+
+    The notice's link is the release page the API named; anything that is not a
+    plain GitHub URL is not rendered as a link at all.
+    """
+    if not isinstance(url, str):
+        return None
+    text = url.strip()
+    if not text.lower().startswith("https://github.com/"):
+        return None
+    if any(character.isspace() or character in "\"'<>" for character in text):
+        return None
+    return text
 
 
 def _is_release_tag(text: str) -> bool:
@@ -76,7 +136,7 @@ def newer_release(current: str, latest: str) -> bool:
 
 
 def fetch_latest_release(repo, get=requests.get, timeout=RELEASES_API_TIMEOUT_SECONDS):
-    """Return `(tag_name, html_url)` for the latest release, or `(None, None)`.
+    """Return the latest `LatestRelease`, or None.
 
     Any failure — offline, rate-limited, an HTTP error, a malformed body, or a
     non-string field — returns no release instead of raising.
@@ -87,16 +147,16 @@ def fetch_latest_release(repo, get=requests.get, timeout=RELEASES_API_TIMEOUT_SE
         data = response.json()
     except Exception:
         logger.debug("Release check failed")
-        return None, None
+        return None
     if not isinstance(data, dict):
-        return None, None
+        return None
     tag = data.get("tag_name")
     url = data.get("html_url")
     if not isinstance(tag, str) or not tag.strip():
-        return None, None
+        return None
     if not isinstance(url, str) or not url.strip():
-        return None, None
-    return tag, url
+        return None
+    return LatestRelease(tag=tag, url=url, notes=release_notes(data.get("body")))
 
 
 def check_for_update(
@@ -115,35 +175,131 @@ def check_for_update(
     current = current_version or get_monitor_version()
     if not current:
         return None
-    latest, url = fetch_latest_release(repo, get=get, timeout=timeout)
-    if not latest or not url:
+    release = fetch_latest_release(repo, get=get, timeout=timeout)
+    if release is None:
         return None
-    if not newer_release(current, latest):
+    if not newer_release(current, release.tag):
         return None
-    return UpdateNotice(current=current, latest=latest, url=url)
-
-
-def _run_check():
-    """Resolve the repo and log a notice when a newer release is available."""
-    try:
-        notice = check_for_update(repo=get_release_repo())
-    except Exception:
-        return  # the check itself catches; never let this thread raise
-    if notice is None:
-        return
-    logger.info(
-        "A newer monitor release is available: %s -> %s (%s)",
-        notice.current,
-        notice.latest,
-        notice.url,
+    return UpdateNotice(
+        current=current,
+        latest=release.tag,
+        url=release.url,
+        notes=release.notes,
     )
 
 
-def start_update_check():
-    """Run the release check on a daemon thread, off the startup path.
+class UpdateCheckWorker:
+    """Checks for a newer release at startup, then every configured interval.
 
-    Returns the thread so a caller (tests, graceful shutdown) can join it.
+    The loop publishes a notice only when one appears or its release tag
+    changes, so a quiet tick writes no log line and broadcasts nothing. A check
+    that fails leaves the last published notice in place. ``close()`` sets the
+    stop event and joins the thread with a budget, so shutdown is not held by an
+    in-flight HTTP timeout; the thread is a daemon either way.
     """
-    thread = threading.Thread(target=_run_check, name="update-check", daemon=True)
-    thread.start()
-    return thread
+
+    def __init__(
+        self,
+        settings,
+        on_notice=None,
+        *,
+        check=None,
+        interval=None,
+        timeout=RELEASES_API_TIMEOUT_SECONDS,
+    ):
+        self._settings = settings
+        self._on_notice = on_notice
+        self._timeout = timeout
+        self._check = check or (
+            lambda: check_for_update(repo=get_release_repo(), timeout=self._timeout)
+        )
+        self._interval = interval
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._notice = None
+        self.thread = None
+
+    @property
+    def notice(self):
+        """The last notice published, or None."""
+        with self._lock:
+            return self._notice
+
+    def start(self):
+        """Start the check thread. Returns it so callers can join it."""
+        if self.thread is not None and self.thread.is_alive():
+            return self.thread
+        self.thread = threading.Thread(
+            target=self._run, name="monitor-update-check", daemon=True
+        )
+        self.thread.start()
+        return self.thread
+
+    def close(self, timeout=DEFAULT_CLOSE_TIMEOUT_SECONDS):
+        """Ask the loop to stop and join its thread, waiting only *timeout*."""
+        self._stop.set()
+        thread = self.thread
+        if thread is None or thread is threading.current_thread():
+            return
+        thread.join(timeout=timeout)
+        if thread.is_alive():
+            logger.warning("The monitor release check did not stop in time")
+
+    def check_once(self):
+        """Run one check and publish a newly seen release. True when published."""
+        try:
+            notice = self._check()
+        except Exception:
+            logger.exception("Monitor release check failed")
+            return False
+        # A check that finished after close() began is not published: the
+        # dashboard it would report to is closing or closed.
+        if notice is None or self._stop.is_set():
+            return False
+        return self._publish(notice)
+
+    def _publish(self, notice) -> bool:
+        """Publish *notice* when it is new, and report whether it was.
+
+        A tick that finds the release already shown is silent: no log line and
+        no notification to the dashboard.
+        """
+        with self._lock:
+            previous = self._notice
+            if previous is not None and previous.latest == notice.latest:
+                return False
+            self._notice = notice
+        logger.info(
+            "A newer monitor release is available: %s -> %s (%s)",
+            notice.current,
+            notice.latest,
+            notice.url,
+        )
+        if self._on_notice is not None:
+            try:
+                self._on_notice(notice)
+            except Exception:
+                logger.exception("The monitor update notice could not be shown")
+        return True
+
+    def _delay(self) -> float:
+        if self._interval is not None:
+            return max(float(self._interval), 0.0)
+        try:
+            configured = float(self._settings.updateCheck.checkInterval)
+        except (AttributeError, TypeError, ValueError):
+            configured = 86400.0
+        return max(configured, 1.0)
+
+    def _run(self):
+        while not self._stop.is_set():
+            self.check_once()
+            if self._stop.wait(self._delay()):
+                return
+
+
+def start_update_check(settings, on_notice=None, **kwargs):
+    """Build and start the release-check worker; returns it for the caller."""
+    worker = UpdateCheckWorker(settings, on_notice, **kwargs)
+    worker.start()
+    return worker

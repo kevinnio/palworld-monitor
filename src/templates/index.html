@@ -144,6 +144,26 @@
                         onclick="handleServerAction('updateServer', this)">{{ icon('download') }} <span class="btn-label">Update Server</span></button>
                 </div>
                 {% endif %}
+                {% if updateCheck.enabled %}
+                {% set mu = data.monitorUpdate if data.monitorUpdate is defined else none %}
+                <div id="monitorUpdateSlot"></div>
+                {% if mu %}
+                <div id="monitorUpdateCard" class="update-card">
+                    <div class="update-card-heading">{{ icon('monitor') }} Monitor</div>
+                    <p class="update-card-text">Version <strong class="update-card-version">{{ mu.latest }}</strong> is available.</p>
+                    {% set release_url = mu.url | github_release_url %}
+                    {% if release_url %}
+                    <a class="monitor-update-link" href="{{ release_url }}" target="_blank" rel="noopener">View release {{ icon('arrow') }}</a>
+                    {% endif %}
+                    {% if mu.notes %}
+                    <details class="monitor-update-notes">
+                        <summary>What's new</summary>
+                        <p class="monitor-update-notes-text">{{ mu.notes }}</p>
+                    </details>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% endif %}
                 <button id="getStatusBtn" class="btn refresh-btn" type="button" title="Refresh server status and player information"
                     onclick="handleServerAction('getStatus', this)">{{ icon('refresh') }} <span class="btn-label">Refresh Status</span></button>
                 {% if canSyncBans %}

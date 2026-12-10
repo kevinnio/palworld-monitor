@@ -30,6 +30,11 @@ def make_server(settings, snapshot=None):
     return server, controller, bus
 
 
+def served(snapshot):
+    """The controller snapshot as the dashboard serves it: with web state merged."""
+    return {**snapshot, "monitorUpdate": None}
+
+
 class TestWebServerCommittedSnapshots:
     def test_initial_cache_is_one_controller_snapshot(self, settings):
         snapshot = make_snapshot(
@@ -49,7 +54,7 @@ class TestWebServerCommittedSnapshots:
         server, controller, _ = make_server(settings, snapshot)
 
         assert controller.get_snapshot.call_count == 1
-        assert server.snapshot == snapshot
+        assert server.snapshot == served(snapshot)
 
     def test_committed_event_refreshes_and_broadcasts_the_same_snapshot(self, settings):
         server, controller, bus = make_server(settings)
@@ -82,9 +87,9 @@ class TestWebServerCommittedSnapshots:
         bus.publish(Event.SERVER_STATUS, {"state": "RUNNING", "generation": 3})
 
         assert controller.get_snapshot.call_count == 1
-        assert server.snapshot == updated
+        assert server.snapshot == served(updated)
         payload = json.loads(sse_queue.get_nowait().removeprefix("data: ").strip())
-        assert payload["data"] == updated
+        assert payload["data"] == served(updated)
         assert payload["data"]["state"] == "RUNNING"
         assert payload["data"]["playerData"] == "ok"
         assert payload["autoStop"]["stopDelay"] == round(settings.autoStop.stopDelay)
@@ -113,7 +118,7 @@ class TestWebServerCommittedSnapshots:
 
         body = json.loads(response.data)
         assert controller.get_snapshot.call_count == 1
-        assert body["data"] == snapshot
+        assert body["data"] == served(snapshot)
         assert body["data"]["state"] == "STOPPING"
         assert body["data"]["playerData"] == "unavailable"
         assert body["data"]["players"] == snapshot["players"]
@@ -170,7 +175,7 @@ class TestWebServerCommittedSnapshots:
 
         payload = json.loads(first.removeprefix("data: ").strip())
         assert controller.get_snapshot.call_count == 1
-        assert payload["data"] == snapshot
+        assert payload["data"] == served(snapshot)
         assert payload["data"]["state"] == "RUNNING"
         assert payload["data"]["playerData"] == "unavailable"
         response.response.close()
@@ -231,7 +236,7 @@ class TestWebServerCommittedSnapshots:
         committed = make_snapshot(revision=3, state="RUNNING", banned_players=["999"])
         controller.get_snapshot.return_value = committed
         bus.publish(Event.SERVER_STATUS, {"state": "RUNNING", "revision": 3})
-        assert server.snapshot == committed
+        assert server.snapshot == served(committed)
 
         # The read serving the next request lags the snapshot above: an older
         # revision, older state, and the ban data before that commit.
@@ -243,7 +248,7 @@ class TestWebServerCommittedSnapshots:
             response = server._json_state()
 
         body = json.loads(response.data)
-        assert body["data"] == committed
+        assert body["data"] == served(committed)
 
     def test_page_load_serves_the_newest_accepted_snapshot(self, settings):
         server, controller, bus = make_server(settings, make_snapshot(revision=1))

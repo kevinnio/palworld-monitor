@@ -337,10 +337,16 @@ class PlayerTrackingSettings(Section):
 
 
 class UpdateCheckSettings(Section):
-    """Check once at startup for a newer release of the monitor."""
+    """Check at startup and daily for a newer release of the monitor."""
 
     PATH = "updateCheck"
-    FIELDS = (Field("enabled", bool, default=True),)
+    FIELDS = (
+        Field("enabled", bool, default=True),
+        # Seconds between release checks on the background worker. A monitor
+        # runs for weeks, so a startup-only check would almost never show the
+        # notice; the floor keeps a mistyped value from polling GitHub.
+        Field("checkInterval", int, default=86400, minimum=60),
+    )
 
 
 class ServerUpdateSettings(Section):

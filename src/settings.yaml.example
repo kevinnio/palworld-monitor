@@ -64,10 +64,13 @@ playerTracking:
   enabled: true
 
 # ============================================================================
-# Update check: look for a newer release of the monitor at startup
+# Update check: look for a newer release of the monitor at startup and daily,
+# and show a notice in the dashboard when one exists
 # ============================================================================
 updateCheck:
   enabled: true
+  # Seconds between release checks on the background worker (minimum 60)
+  checkInterval: 86400
 
 # ============================================================================
 # Server update: watch for PalServer build upgrades and apply them

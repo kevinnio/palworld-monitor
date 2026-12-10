@@ -225,9 +225,10 @@ class TestSectionSchema:
     def test_a_leaf_name_is_reused_only_where_two_sections_truly_mean_the_same(self):
         """Within a section a name means one setting; the repeats are the shared ones.
 
-        `enabled` is the same question asked of every feature section, and a port
-        is a port in each service. Nothing else repeats, so a bare leaf name in a
-        report can always point at the section the value belongs in.
+        `enabled` is the same question asked of every feature section, a port is
+        a port in each service, and `checkInterval` is seconds between the two
+        background checks. Nothing else repeats, so a bare leaf name in a report
+        can always point at the section the value belongs in.
         """
         leaves = {}
         for path in DOCUMENTED_SETTINGS:
@@ -246,6 +247,7 @@ class TestSectionSchema:
                 "serverUpdate",
             },
             "port": {"palserver", "web"},
+            "checkInterval": {"updateCheck", "serverUpdate"},
         }
 
     def test_a_section_is_a_plain_object_holding_every_setting_it_declares(self):
