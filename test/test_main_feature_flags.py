@@ -61,6 +61,9 @@ class FakeWebServer:
     def is_serving(self):
         return self._serving
 
+    def set_monitor_update(self, notice):
+        self.monitor_update = notice
+
     def close(self):
         self.closed = True
 
@@ -83,7 +86,7 @@ def startup(settings, tmp_path, monkeypatch):
         controller=MagicMock(),
         web_server=FakeWebServer(),
         web_server_cls=MagicMock(),
-        update_check=MagicMock(),
+        release_check=MagicMock(),
     )
     fakes.manager.find_process_identity.return_value = None
     fakes.controller.state = LifecycleState.STOPPED
@@ -125,7 +128,11 @@ def startup(settings, tmp_path, monkeypatch):
     monkeypatch.setattr(main_module, "WebServer", fakes.web_server_cls)
     monkeypatch.setattr(main_module, "AutoStartManager", RecordingAutoStart)
     monkeypatch.setattr(main_module, "print_web_link", lambda port: None)
-    monkeypatch.setattr(main_module, "run_update_check", fakes.update_check)
+    monkeypatch.setattr(
+        main_module,
+        "MonitorUpdateCheck",
+        lambda settings, on_notice=None: fakes.release_check,
+    )
     monkeypatch.setattr("src.api_clients.RestClient", MagicMock)
 
     return fakes
@@ -204,8 +211,11 @@ class TestUpdateCheckFlag:
         main_module.main()
 
         if enabled:
-            startup.controller.set_startup_update_check.assert_called_once_with(
-                startup.update_check
+            startup.controller.set_monitor_update_check.assert_called_once_with(
+                startup.release_check.run_once,
+                float(settings.updateCheck.checkInterval),
             )
+            startup.release_check.close.assert_called_once()
         else:
-            startup.controller.set_startup_update_check.assert_not_called()
+            startup.controller.set_monitor_update_check.assert_not_called()
+            startup.release_check.close.assert_not_called()

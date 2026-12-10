@@ -34,6 +34,7 @@ from src.palworld_control import PalWorldController
 from src.events import EventBus, Event
 from src.auth import User, LoginAttemptTracker, RateLimiter
 from src.version import get_monitor_version
+from src.update_check import github_release_url
 import logging
 import threading
 
@@ -95,6 +96,9 @@ class WebServer:
         self.ip = "Unknown"
 
         self._lock = threading.RLock()
+        # The release notice is web state, not lifecycle state: the check worker
+        # hands it over here, and every snapshot the dashboard serves carries it.
+        self._monitor_update = None
         self.snapshot = self._read_snapshot()
         self._subscribed = False
 
@@ -154,6 +158,7 @@ class WebServer:
 
         # Register template filters and routes
         self.app.add_template_filter(format_duration, "duration")
+        self.app.add_template_filter(github_release_url, "github_release_url")
         self._register_routes()
 
         self._sse_clients: list[queue.Queue] = []
@@ -214,7 +219,46 @@ class WebServer:
         snapshot["revision"] = snapshot.get("revision", 0)
         snapshot["players"] = list(snapshot.get("players", []))
         snapshot["banned_players"] = list(snapshot.get("banned_players", []))
+        snapshot["monitorUpdate"] = self._monitor_update
         return snapshot
+
+    def set_monitor_update(self, notice):
+        """Take a release notice from the check worker and show it at once.
+
+        The notice is web state: it is merged into the snapshot every reader
+        gets, and the current snapshot is broadcast through the ordinary SSE
+        path. An equal revision lands, the way a ban change does, so a page
+        that is already open updates without waiting for a lifecycle change.
+        """
+        payload = None
+        if notice is not None:
+            download_url = github_release_url(getattr(notice, "download_url", None))
+            download_label = getattr(notice, "download_label", None)
+            download = None
+            if (
+                download_url
+                and isinstance(download_label, str)
+                and download_label.strip()
+            ):
+                download = {"url": download_url, "label": download_label.strip()}
+            payload = {
+                "current": notice.current,
+                "latest": notice.latest,
+                "url": notice.url,
+                "notes": [
+                    {"kind": block.kind, "text": block.text} for block in notice.notes
+                ],
+                "download": download,
+            }
+        with self._lock:
+            self._monitor_update = payload
+            accepted, snapshot = self._accept_snapshot(self._read_snapshot())
+            if not accepted:
+                # The cached snapshot is newer than the controller read; the
+                # notice still belongs to it, or this handover would be lost.
+                self.snapshot = {**self.snapshot, "monitorUpdate": payload}
+                snapshot = self.snapshot
+            self._broadcast_sse(self._payload(snapshot))
 
     def _accept_snapshot(self, snapshot: dict) -> tuple[bool, dict]:
         """Apply the dashboard's one rule for which snapshot it keeps.
@@ -482,6 +526,7 @@ class WebServer:
             web=web,
             autoStop=self._settings.autoStop,
             serverUpdate=self._settings.serverUpdate,
+            updateCheck=self._settings.updateCheck,
             # Reconciliation is not control: turning the start/stop buttons off
             # must not take away a dashboard's only path to a converged banlist.
             canSyncBans=bool(self.palworld_controller.can_sync_bans),

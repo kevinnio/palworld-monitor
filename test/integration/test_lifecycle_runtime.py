@@ -109,7 +109,7 @@ class TestLifecycleRuntime:
             run_one_check=lambda: updates.append(True),
             next_check_delay=lambda: 60,
         )
-        runtime.set_startup_update_check(lambda: updates.append("release"))
+        runtime.set_monitor_update_check(lambda: updates.append("release"), 60)
         runtime.set_server_update_monitor(monitor)
         runtime.start()
 
@@ -126,6 +126,46 @@ class TestLifecycleRuntime:
 
         runtime.close()
         assert not any(t.name == "palworld-aux" for t in threading.enumerate())
+
+    def test_the_release_check_repeats_on_its_configured_interval(self, runtime_env):
+        """One registration covers the startup run and the later ones."""
+        runtime, _supervisor, _client, _pm, _bus = runtime_env
+        checks = []
+        runtime.set_monitor_update_check(lambda: checks.append(1), 0.02)
+        runtime.start()
+        try:
+            wait_until(lambda: len(checks) >= 2)
+        finally:
+            runtime.close()
+
+        assert len(checks) >= 2
+        assert not any(t.name == "palworld-aux" for t in threading.enumerate())
+
+    def test_close_is_not_held_by_an_in_flight_release_check(self, runtime_env):
+        """A stalled request is bounded by the join budget, not the HTTP timeout."""
+        runtime, _supervisor, _client, _pm, _bus = runtime_env
+        entered = threading.Event()
+        release = threading.Event()
+
+        def check():
+            entered.set()
+            release.wait(10)
+
+        runtime.set_monitor_update_check(check, 60)
+        runtime.worker_join_timeout = 0.2
+        runtime.start()
+        try:
+            assert entered.wait(2)
+            started = time.monotonic()
+            runtime.close()
+            elapsed = time.monotonic() - started
+        finally:
+            release.set()
+
+        assert elapsed < 2.0
+        wait_until(
+            lambda: not any(t.name == "palworld-aux" for t in threading.enumerate())
+        )
 
     def test_starts_only_four_threads(self, runtime_env):
         runtime, _supervisor, _client, _pm, _bus = runtime_env

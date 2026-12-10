@@ -80,8 +80,8 @@ class LifecycleRuntime:
         # headless runtime starts no aux thread at all and a full install
         # starts exactly one.
         self._aux_wake = threading.Event()
-        self._startup_update_check = None
-        self._startup_check_done = False
+        self._monitor_update_check = None
+        self._monitor_update_interval = None
         self._server_update_monitor = None
         self._housekeeping = None
         self._housekeeping_interval = None
@@ -134,7 +134,6 @@ class LifecycleRuntime:
             self._inline_lifecycle = bool(inline_lifecycle)
             self._closing.clear()
             self._aux_wake.clear()
-            self._startup_check_done = False
             self._threads = {}
             if not self._inline_lifecycle:
                 self._threads["palworld-lifecycle"] = threading.Thread(
@@ -158,10 +157,15 @@ class LifecycleRuntime:
             for thread in self._threads.values():
                 thread.start()
 
-    def set_startup_update_check(self, callback):
-        """Run *callback* once on the aux worker; ``None`` disables it."""
-        self._startup_update_check = callback
-        self._startup_check_done = False
+    def set_monitor_update_check(self, callback, interval_seconds=None):
+        """Run *callback* once on the aux worker, then every *interval_seconds*.
+
+        One registration covers the release check's startup run and its later
+        ones: the first call happens as the worker starts, the rest on that
+        worker's own deadline. ``interval_seconds=None`` keeps it a one-shot.
+        """
+        self._monitor_update_check = callback
+        self._monitor_update_interval = interval_seconds
         self._ensure_aux_thread()
 
     def set_server_update_monitor(self, monitor):
@@ -187,7 +191,7 @@ class LifecycleRuntime:
         return bool(
             self._telemetry_enabled
             or self._server_update_monitor is not None
-            or self._startup_update_check is not None
+            or self._monitor_update_check is not None
             or self._housekeeping is not None
         )
 
@@ -669,28 +673,29 @@ class LifecycleRuntime:
     def _aux_worker(self):
         """The one background worker for slow, non-lifecycle work.
 
-        Telemetry, the startup release check, the periodic build check and
-        optional housekeeping share this thread. Telemetry requests wake it
-        immediately; the build check and housekeeping use their own deadlines.
-        It stays separate from ``palworld-poll``, so a blocked REST call here
-        never delays roster polling.
+        Telemetry, the monitor release check (at startup and every configured
+        interval), the periodic build check and optional housekeeping share this
+        thread. Telemetry requests wake it immediately; the release check, the
+        build check and housekeeping use their own deadlines. It stays separate
+        from ``palworld-poll``, so a blocked REST call here never delays roster
+        polling.
         """
         monitor = self._server_update_monitor
         next_update_at = time.monotonic() if monitor is not None else None
         next_housekeeping_at = None
         if self._housekeeping is not None and self._housekeeping_interval:
             next_housekeeping_at = time.monotonic() + self._housekeeping_interval
+        next_release_at = None
+        release_check_done = False
 
         while not self._closing.is_set():
             # Clear before checking work so a wake arriving while work runs
             # stays set and prevents a lost wakeup on the wait below.
             self._aux_wake.clear()
-            if self._startup_update_check is not None and not self._startup_check_done:
-                self._startup_check_done = True
-                try:
-                    self._startup_update_check()
-                except Exception:
-                    logging.exception("The startup update check failed")
+
+            next_release_at, release_check_done = self._release_check_if_due(
+                next_release_at, release_check_done
+            )
 
             monitor = self._server_update_monitor
             if monitor is not None and next_update_at is None:
@@ -737,11 +742,33 @@ class LifecycleRuntime:
 
             deadlines = [
                 deadline
-                for deadline in (next_update_at, next_housekeeping_at)
+                for deadline in (next_release_at, next_update_at, next_housekeeping_at)
                 if deadline is not None
             ]
             timeout = max(0.0, min(deadlines) - time.monotonic()) if deadlines else None
             self._aux_wake.wait(timeout=timeout)
+
+    def _release_check_if_due(self, next_release_at, done):
+        """Run the monitor release check on its deadline, once per cadence.
+
+        The first call is due as the worker starts; later ones follow
+        ``updateCheck.checkInterval``. Returns the deadline and whether the
+        one-shot registration is spent.
+        """
+        callback = self._monitor_update_check
+        if callback is None or done:
+            return next_release_at, done
+        if next_release_at is None:
+            next_release_at = time.monotonic()
+        if time.monotonic() < next_release_at:
+            return next_release_at, done
+        try:
+            callback()
+        except Exception:
+            logging.exception("The monitor release check failed")
+        if self._monitor_update_interval:
+            return time.monotonic() + float(self._monitor_update_interval), False
+        return None, True
 
     def _run_telemetry(self, request):
         if request.generation != self.supervisor.generation:

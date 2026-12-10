@@ -84,9 +84,9 @@ class PalWorldController:
         """Run the lifecycle loop on the calling thread when started inline."""
         return self._runtime.run_lifecycle_until(stop_event, poll_callback)
 
-    def set_startup_update_check(self, callback):
-        """Run the one-shot release check on the lifecycle aux worker."""
-        self._runtime.set_startup_update_check(callback)
+    def set_monitor_update_check(self, callback, interval_seconds=None):
+        """Run the release check at startup, then every *interval_seconds*."""
+        self._runtime.set_monitor_update_check(callback, interval_seconds)
 
     def set_auto_start_manager(self, manager):
         """Fold the auto-start listener into the detection worker."""

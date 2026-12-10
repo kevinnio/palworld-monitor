@@ -117,7 +117,8 @@ keeps reading it and prints where to move it.
 | `autoStop.enabled` | `--no-auto-stop` | Disable auto-stop when the server is empty |
 | `autoStop.stopDelay` | `--auto-stop-delay SEC` | Seconds of an empty server before auto-stop (built-in default `600`; first-run setup writes the same `600`) |
 | `playerTracking.enabled` | — | Track online/offline players. Important: for banning to work properly, `Pal/Saved/SaveGames/banlist.txt` must be writable by the account running the monitor |
-| `updateCheck.enabled` | `--no-update-check` | Disable the startup check for a newer release |
+| `updateCheck.enabled` | `--no-update-check` | Check GitHub for a newer monitor release at startup and daily, and show a notice in the dashboard |
+| `updateCheck.checkInterval` | — | Seconds between monitor release checks (default `86400`; minimum `60`) |
 | `serverUpdate.enabled` | `--no-server-update` | Disable the PalServer build check and the update controls |
 | `serverUpdate.checkInterval` | — | Seconds between PalServer build checks on the background timer (default `21600`) |
 | `serverUpdate.autoUpdateOnStop` | — | Apply a detected update on the next stop instead of waiting for the Update server button (default `false`; requires `serverUpdate.steamcmdPath`) |

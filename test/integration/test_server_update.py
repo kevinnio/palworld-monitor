@@ -457,8 +457,36 @@ class TestDashboardSurface:
         html = self._render(settings, self._update_payload())
 
         assert 'id="serverUpdateCard"' in html
-        assert "12004871" in html
+        assert "Build 12004871 is available." in html
+        assert "installed" not in html.lower()
         assert not self._is_hidden(html, "updateServerBtn")
+
+    @pytest.mark.parametrize(
+        ("server_update", "expected"),
+        [
+            (
+                {"verdict": "up_to_date", "latestBuild": 11823001},
+                "Up to date (build 11823001).",
+            ),
+            (
+                {"verdict": "installed_unknown", "installedBuild": None},
+                "Installed build unreadable — the newest build is 12004871.",
+            ),
+            (
+                {"verdict": "update_available"},
+                "Build 12004871 is available.",
+            ),
+        ],
+    )
+    def test_the_build_card_copy_per_verdict(self, settings, server_update, expected):
+        settings.serverUpdate.enabled = True
+        settings.serverUpdate.steamcmdPath = "steamcmd"
+        html = self._render(settings, self._update_payload(**server_update))
+        paragraph = html.split('id="serverUpdateText"', 1)[1].split("</p>", 1)[0]
+
+        assert expected in paragraph
+        if server_update["verdict"] == "update_available":
+            assert "installed" not in paragraph.lower()
 
     def test_an_update_is_not_offered_without_a_configured_steamcmd(self, settings):
         settings.serverUpdate.enabled = True

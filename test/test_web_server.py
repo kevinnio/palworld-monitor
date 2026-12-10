@@ -30,6 +30,11 @@ def make_server(settings, snapshot=None):
     return server, controller, bus
 
 
+def served(snapshot):
+    """The controller snapshot as the dashboard serves it: with web state merged."""
+    return {**snapshot, "monitorUpdate": None}
+
+
 class TestWebServerCommittedSnapshots:
     def test_committed_event_refreshes_and_broadcasts_the_same_snapshot(self, settings):
         server, controller, bus = make_server(settings)
@@ -62,9 +67,9 @@ class TestWebServerCommittedSnapshots:
         bus.publish(Event.SERVER_STATUS, {"state": "RUNNING", "generation": 3})
 
         assert controller.get_snapshot.call_count == 1
-        assert server.snapshot == updated
+        assert server.snapshot == served(updated)
         payload = json.loads(sse_queue.get_nowait().removeprefix("data: ").strip())
-        assert payload["data"] == updated
+        assert payload["data"] == served(updated)
         assert payload["data"]["state"] == "RUNNING"
         assert payload["data"]["playerData"] == "ok"
         assert payload["autoStop"]["stopDelay"] == round(settings.autoStop.stopDelay)

@@ -34,7 +34,7 @@ from src.logging_setup import (
 from src.web_server import WebServer
 from src.shutdown import install_signal_handlers
 from src.auto_start import AutoStartManager
-from src.update_check import run_update_check
+from src.update_check import MonitorUpdateCheck, release_check_interval
 from src.server_update import ServerUpdateMonitor
 
 SETTINGS_FILE_NAME = "settings.yaml"
@@ -236,10 +236,8 @@ def main():
 
     # Everything slow shares the one lifecycle aux worker, so these are
     # registered before the controller starts rather than each opening a
-    # thread of its own.
-    if settings.updateCheck.enabled:
-        palworld_controller.set_startup_update_check(run_update_check)
-
+    # thread of its own. The release check joins them from `run_app()`, once the
+    # dashboard it reports to exists.
     if settings.serverUpdate.enabled:
         update_monitor = ServerUpdateMonitor(
             settings, palworld_controller.report_server_update_status
@@ -256,6 +254,26 @@ def main():
     palworld_controller.start(inline_lifecycle=True)
 
     run_app(palworld_controller, process_manager, bus, settings)
+
+
+def wire_release_check(palworld_controller, settings, web_server=None):
+    """Register the monitor release check on the runtime's aux worker.
+
+    The first check runs as that worker starts and the rest every
+    `updateCheck.checkInterval`, so the notice adds no thread of its own. A
+    dashboard, when there is one, receives the notice; headless, the check only
+    logs it. Returns the checker so the close sequence can stop it publishing.
+    """
+    if not settings.updateCheck.enabled:
+        return None
+    on_notice = None
+    if web_server is not None:
+        on_notice = web_server.set_monitor_update
+    release_check = MonitorUpdateCheck(settings, on_notice)
+    palworld_controller.set_monitor_update_check(
+        release_check.run_once, release_check_interval(settings)
+    )
+    return release_check
 
 
 def run_app(
@@ -288,18 +306,23 @@ def run_app(
             auto_start_manager.listen_palworld_access()
 
     web_server = None
+    release_check = None
     stop_requested = threading.Event()
 
     def close_app():
         """Release the app in the order it owns, leaving the game server alone.
 
-        Stop refreshing the dashboard, hand the game port back so a client
-        reaches the server directly, then stop the lifecycle workers, which waits
-        for a start or a stop already in flight. Stopping PalServer is the
-        server's own business: auto-stop does that while the monitor is running,
-        and a server left running after the monitor goes is the operator's
-        choice, not something a monitor exit decides.
+        Mark the release check finished first, so a notice that lands while the
+        app is closing cannot reach a dashboard that is going away; then stop
+        refreshing the dashboard, hand the game port back so a client reaches
+        the server directly, and stop the lifecycle workers, which waits for a
+        start or a stop already in flight. Stopping PalServer is the server's
+        own business: auto-stop does that while the monitor is running, and a
+        server left running after the monitor goes is the operator's choice, not
+        something a monitor exit decides.
         """
+        if release_check is not None:
+            release_check.close()
         if web_server is not None:
             web_server.close()
         if auto_start_manager is not None:
@@ -328,6 +351,11 @@ def run_app(
                 return False
 
             web_server = WebServer(palworld_controller, bus=bus, settings=settings)
+            # The release check is web state: a notice it finds goes straight to
+            # the dashboard, which merges it into the snapshots it serves.
+            release_check = wire_release_check(
+                palworld_controller, settings, web_server
+            )
             _start_web_server(web_server, on_dashboard_exit)
             if not drive_lifecycle(
                 palworld_controller, stop_requested, dashboard_serving
@@ -336,6 +364,7 @@ def run_app(
             if dashboard_stopped.is_set():
                 logging.error("The dashboard stopped serving; stopping the monitor.")
         else:
+            release_check = wire_release_check(palworld_controller, settings)
             logging.info("Web server disabled; monitoring headless. Ctrl+C to stop.")
             if not drive_lifecycle(palworld_controller, stop_requested):
                 wait_for_shutdown(stop_requested)

@@ -1,4 +1,4 @@
-"""Tests for the one-shot release check in src/update_check.py."""
+"""Tests for the background release check in src/update_check.py."""
 
 import logging
 import threading
@@ -9,12 +9,25 @@ import pytest
 from src.cli import apply_overrides, parse_args
 from src.settings import Settings
 from src.update_check import (
+    MAX_NOTES_CHARS,
+    NOTES_TRUNCATED_MARKER,
     RELEASES_API_TIMEOUT_SECONDS,
+    NOTE_HEADING,
+    NOTE_ITEM,
+    NOTE_TEXT,
+    NoteBlock,
+    ReleaseAsset,
+    MonitorUpdateCheck,
     UpdateNotice,
+    parse_release_notes,
+    release_assets,
+    release_notes,
     check_for_update,
     fetch_latest_release,
+    github_release_url,
     newer_release,
     releases_url,
+    select_download,
 )
 
 
@@ -34,9 +47,17 @@ class FakeResponse:
 
 
 def release_json(
-    tag, url="https://github.com/kevinnio/palworld-monitor/releases/tag/xyz"
+    tag,
+    url="https://github.com/kevinnio/palworld-monitor/releases/tag/xyz",
+    body=None,
+    assets=None,
 ):
-    return {"tag_name": tag, "html_url": url}
+    data = {"tag_name": tag, "html_url": url}
+    if body is not None:
+        data["body"] = body
+    if assets is not None:
+        data["assets"] = assets
+    return data
 
 
 def fake_get(data=None, error=None):
@@ -48,6 +69,26 @@ def fake_get(data=None, error=None):
 
     get.calls = []
     return get
+
+
+def notice(latest="v0.6.0", notes=""):
+    return UpdateNotice(
+        current="v0.5.0",
+        latest=latest,
+        url=f"https://github.com/kevinnio/palworld-monitor/releases/tag/{latest}",
+        notes=parse_release_notes(notes),
+    )
+
+
+RELEASE_PAGE = "https://github.com/kevinnio/palworld-monitor/releases/tag/v0.7.0"
+WINDOWS_EXE = ReleaseAsset(
+    "palworld-monitor-windows.exe",
+    "https://github.com/kevinnio/palworld-monitor/releases/download/v0.7.0/palworld-monitor-windows.exe",
+)
+LINUX_BIN = ReleaseAsset(
+    "palworld-monitor-linux",
+    "https://github.com/kevinnio/palworld-monitor/releases/download/v0.7.0/palworld-monitor-linux",
+)
 
 
 class TestNewerRelease:
@@ -86,13 +127,281 @@ class TestNewerRelease:
         assert newer_release(current, latest) is False
 
 
+class TestReleaseNotes:
+    def test_plain_body_is_kept(self):
+        assert release_notes("Fixes\nand polish") == "Fixes\nand polish"
+
+    @pytest.mark.parametrize("body", [None, 123, 4.5, {"nested": 1}, ["notes"]])
+    def test_missing_or_non_string_body_is_empty(self, body):
+        assert release_notes(body) == ""
+
+    def test_windows_line_endings_are_normalised(self):
+        assert release_notes("one\r\ntwo\rthree") == "one\ntwo\nthree"
+
+    def test_whitespace_is_trimmed(self):
+        assert release_notes("  \n notes \n ") == "notes"
+
+    def test_long_body_is_cut_at_a_line_boundary_with_a_marker(self):
+        body = "\n".join(f"line {number}" for number in range(2000))
+        notes = release_notes(body)
+
+        assert notes.endswith(NOTES_TRUNCATED_MARKER)
+        assert len(notes) <= MAX_NOTES_CHARS + len(NOTES_TRUNCATED_MARKER)
+        # The last kept line is whole: nothing is cut mid-line.
+        kept = notes[: -len(NOTES_TRUNCATED_MARKER)].rstrip()
+        assert kept.split("\n")[-1].startswith("line ")
+        assert not kept.split("\n")[-1].endswith("line")
+
+    def test_a_body_at_the_cap_is_untouched(self):
+        body = "x" * MAX_NOTES_CHARS
+        assert release_notes(body) == body
+
+    def test_a_long_single_line_is_still_bounded(self):
+        notes = release_notes("x" * (MAX_NOTES_CHARS * 2))
+        assert notes.endswith(NOTES_TRUNCATED_MARKER)
+        assert len(notes) <= MAX_NOTES_CHARS + len(NOTES_TRUNCATED_MARKER)
+
+
+class TestParseReleaseNotes:
+    """The light markdown subset, reduced to blocks; nothing becomes markup."""
+
+    def kinds(self, notes):
+        return [block.kind for block in parse_release_notes(notes)]
+
+    @pytest.mark.parametrize("line", ["# Top", "## Middle", "### Small"])
+    def test_headings_keep_their_text_as_a_heading_block(self, line):
+        assert parse_release_notes(line) == (
+            NoteBlock(NOTE_HEADING, line.split(" ", 1)[1]),
+        )
+
+    def test_a_heading_needs_a_space_after_the_hashes(self):
+        assert parse_release_notes("###not a heading") == (
+            NoteBlock(NOTE_TEXT, "###not a heading"),
+        )
+
+    @pytest.mark.parametrize("marker", ["*", "-", "+"])
+    def test_item_markers_become_item_blocks(self, marker):
+        assert parse_release_notes(f"{marker} one\n{marker} two") == (
+            NoteBlock(NOTE_ITEM, "one"),
+            NoteBlock(NOTE_ITEM, "two"),
+        )
+
+    def test_consecutive_items_stay_consecutive_blocks(self):
+        blocks = parse_release_notes("Highlights:\n- one\n- two\n\n- three")
+        assert blocks == (
+            NoteBlock(NOTE_TEXT, "Highlights:"),
+            NoteBlock(NOTE_ITEM, "one"),
+            NoteBlock(NOTE_ITEM, "two"),
+            NoteBlock(NOTE_ITEM, "three"),
+        )
+
+    def test_ordinary_lines_are_one_text_block_each(self):
+        assert parse_release_notes("one\ntwo\n\nthree") == (
+            NoteBlock(NOTE_TEXT, "one"),
+            NoteBlock(NOTE_TEXT, "two"),
+            NoteBlock(NOTE_TEXT, "three"),
+        )
+
+    def test_a_fenced_block_keeps_its_lines_without_the_fence(self):
+        notes = "```\nfirst\n  second\n\nfourth\n```"
+        assert parse_release_notes(notes) == (
+            NoteBlock(NOTE_TEXT, "first\n  second\n\nfourth"),
+        )
+
+    def test_an_unterminated_fence_runs_to_the_end(self):
+        assert parse_release_notes("```\nstill code") == (
+            NoteBlock(NOTE_TEXT, "still code"),
+        )
+
+    def test_inline_markers_are_dropped(self):
+        assert parse_release_notes("**bold** and *italic* and `code`") == (
+            NoteBlock(NOTE_TEXT, "bold and italic and code"),
+        )
+
+    def test_underscore_markers_are_dropped_around_words(self):
+        assert parse_release_notes("__bold__ and _italic_") == (
+            NoteBlock(NOTE_TEXT, "bold and italic"),
+        )
+
+    def test_underscores_inside_a_word_are_text(self):
+        assert parse_release_notes("a snake_case_name stays") == (
+            NoteBlock(NOTE_TEXT, "a snake_case_name stays"),
+        )
+
+    def test_a_link_keeps_its_label(self):
+        assert parse_release_notes("see [the notes](https://example.com/x)") == (
+            NoteBlock(NOTE_TEXT, "see the notes"),
+        )
+
+    def test_a_bare_url_stays_text(self):
+        assert parse_release_notes("https://example.com/release") == (
+            NoteBlock(NOTE_TEXT, "https://example.com/release"),
+        )
+
+    def test_a_table_stays_literal_text(self):
+        assert parse_release_notes("| a | b |\n| - | - |") == (
+            NoteBlock(NOTE_TEXT, "| a | b |"),
+            NoteBlock(NOTE_TEXT, "| - | - |"),
+        )
+
+    def test_an_html_tag_stays_literal_text(self):
+        assert parse_release_notes("<b>not bold</b>") == (
+            NoteBlock(NOTE_TEXT, "<b>not bold</b>"),
+        )
+
+    def test_an_image_stays_literal_text(self):
+        assert parse_release_notes("![alt](image.png)") == (
+            NoteBlock(NOTE_TEXT, "![alt](image.png)"),
+        )
+
+    def test_a_script_tag_is_text(self):
+        assert parse_release_notes("<script>alert(1)</script>") == (
+            NoteBlock(NOTE_TEXT, "<script>alert(1)</script>"),
+        )
+
+    @pytest.mark.parametrize("body", ["", "   ", "\n\n\n", None])
+    def test_an_empty_body_has_no_blocks(self, body):
+        assert parse_release_notes(body) == ()
+
+    def test_a_long_line_is_kept_whole(self):
+        line = "x" * 5000
+        assert parse_release_notes(line) == (NoteBlock(NOTE_TEXT, line),)
+
+    def test_the_block_kinds_are_the_documented_ones(self):
+        blocks = parse_release_notes("# head\n- item\nplain")
+        assert {block.kind for block in blocks} == {
+            NOTE_HEADING,
+            NOTE_ITEM,
+            NOTE_TEXT,
+        }
+
+
+class TestGithubReleaseUrl:
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://github.com/kevinnio/palworld-monitor/releases/tag/v0.7.0",
+            "https://github.com/owner/repo",
+        ],
+    )
+    def test_github_https_urls_are_kept(self, url):
+        assert github_release_url(url) == url
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://github.com/owner/repo",
+            "https://example.com/release",
+            "https://github.com.evil.test/owner/repo",
+            "https://github.com/owner/repo?x=1 2",
+            "https://github.com/owner/<repo>",
+            "",
+            None,
+            123,
+        ],
+    )
+    def test_anything_else_has_no_link(self, url):
+        assert github_release_url(url) is None
+
+
+class TestReleaseAssets:
+    def test_github_hosted_assets_are_kept_in_order(self):
+        assets = release_assets(
+            [
+                {"name": WINDOWS_EXE.name, "browser_download_url": WINDOWS_EXE.url},
+                {"name": LINUX_BIN.name, "browser_download_url": LINUX_BIN.url},
+            ]
+        )
+        assert assets == (WINDOWS_EXE, LINUX_BIN)
+
+    def test_a_non_github_download_url_is_dropped(self):
+        assert (
+            release_assets(
+                [
+                    {
+                        "name": "palworld-monitor-windows.exe",
+                        "browser_download_url": "https://example.com/palworld-monitor.exe",
+                    }
+                ]
+            )
+            == ()
+        )
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"name": "", "browser_download_url": WINDOWS_EXE.url},
+            {"name": 123, "browser_download_url": WINDOWS_EXE.url},
+            {"name": "missing-url"},
+            "not-an-asset",
+            None,
+        ],
+    )
+    def test_malformed_entries_are_dropped(self, entry):
+        assert release_assets([entry]) == ()
+
+    @pytest.mark.parametrize("value", [None, {}, "assets", 3])
+    def test_a_non_list_is_no_assets(self, value):
+        assert release_assets(value) == ()
+
+
+class TestSelectDownload:
+    def test_windows_takes_the_exe(self):
+        assert select_download(
+            "v0.7.0", RELEASE_PAGE, (WINDOWS_EXE, LINUX_BIN), platform="win32"
+        ) == (WINDOWS_EXE.url, "Download palworld-monitor-windows.exe")
+
+    @pytest.mark.parametrize("platform", ["linux", "darwin", "freebsd"])
+    def test_other_hosts_take_the_linux_binary(self, platform):
+        assert select_download(
+            "v0.7.0", RELEASE_PAGE, (WINDOWS_EXE, LINUX_BIN), platform=platform
+        ) == (LINUX_BIN.url, "Download palworld-monitor-linux")
+
+    def test_no_asset_falls_back_to_the_release_page(self):
+        assert select_download("v0.7.0", RELEASE_PAGE, (), platform="linux") == (
+            RELEASE_PAGE,
+            "Download v0.7.0",
+        )
+
+    def test_windows_without_an_exe_falls_back_to_the_release_page(self):
+        assert select_download(
+            "v0.7.0", RELEASE_PAGE, (LINUX_BIN,), platform="win32"
+        ) == (RELEASE_PAGE, "Download v0.7.0")
+
+    def test_a_non_github_page_without_an_asset_is_no_download(self):
+        assert select_download(
+            "v0.7.0", "https://example.com/release", (), platform="linux"
+        ) == (None, None)
+
+
 class TestFetchLatestRelease:
-    def test_fetches_tag_and_url_with_short_timeout(self):
-        get = fake_get(data=release_json("v0.6.0"))
-        tag, url = fetch_latest_release("kevinnio/palworld-monitor", get=get)
-        assert (tag, url) == ("v0.6.0", release_json("v0.6.0")["html_url"])
+    def test_fetches_tag_url_notes_and_short_timeout(self):
+        get = fake_get(data=release_json("v0.6.0", body="What changed"))
+        release = fetch_latest_release("kevinnio/palworld-monitor", get=get)
+        assert (release.tag, release.url) == (
+            "v0.6.0",
+            release_json("v0.6.0")["html_url"],
+        )
+        assert release.notes == "What changed"
+        assert release.assets == ()
         assert get.calls[0].url == releases_url("kevinnio/palworld-monitor")
         assert get.calls[0].timeout == RELEASES_API_TIMEOUT_SECONDS
+
+    def test_assets_are_read_but_only_from_github(self):
+        get = fake_get(
+            data=release_json(
+                "v0.6.0",
+                assets=[
+                    {"name": WINDOWS_EXE.name, "browser_download_url": WINDOWS_EXE.url},
+                    {
+                        "name": "elsewhere.exe",
+                        "browser_download_url": "https://example.com/elsewhere.exe",
+                    },
+                ],
+            )
+        )
+        release = fetch_latest_release("kevinnio/palworld-monitor", get=get)
+        assert release.assets == (WINDOWS_EXE,)
 
     def test_network_or_http_failure_returns_no_release(self):
         for error in (
@@ -100,10 +409,7 @@ class TestFetchLatestRelease:
             RuntimeError("429 Too Many Requests"),
         ):
             get = fake_get(error=error)
-            assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (
-                None,
-                None,
-            )
+            assert fetch_latest_release("kevinnio/palworld-monitor", get=get) is None
 
     @pytest.mark.parametrize(
         "payload",
@@ -116,26 +422,45 @@ class TestFetchLatestRelease:
     )
     def test_malformed_payload_returns_no_release(self, payload):
         get = fake_get(data=payload)
-        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) == (
-            None,
-            None,
-        )
+        assert fetch_latest_release("kevinnio/palworld-monitor", get=get) is None
 
 
 class TestCheckForUpdate:
-    def test_reports_a_newer_release(self):
-        get = fake_get(data=release_json("v0.6.0"))
-        notice = check_for_update(
+    def test_reports_a_newer_release_with_its_notes(self):
+        get = fake_get(data=release_json("v0.6.0", body="Fixes and polish"))
+        result = check_for_update(
             current_version="v0.5.0",
             repo="kevinnio/palworld-monitor",
             get=get,
         )
-        assert notice == UpdateNotice(
+        assert result == UpdateNotice(
             current="v0.5.0",
             latest="v0.6.0",
             url=release_json("v0.6.0")["html_url"],
+            notes=(NoteBlock(NOTE_TEXT, "Fixes and polish"),),
+            download_url=release_json("v0.6.0")["html_url"],
+            download_label="Download v0.6.0",
         )
         assert len(get.calls) == 1
+
+    def test_the_notice_carries_the_download_for_the_host(self):
+        get = fake_get(
+            data=release_json(
+                "v0.6.0",
+                assets=[
+                    {"name": WINDOWS_EXE.name, "browser_download_url": WINDOWS_EXE.url},
+                    {"name": LINUX_BIN.name, "browser_download_url": LINUX_BIN.url},
+                ],
+            )
+        )
+        result = check_for_update(
+            current_version="v0.5.0",
+            repo="kevinnio/palworld-monitor",
+            get=get,
+            platform="win32",
+        )
+        assert result.download_url == WINDOWS_EXE.url
+        assert result.download_label == "Download palworld-monitor-windows.exe"
 
     @pytest.mark.parametrize("latest", ["v0.5.0", "v0.4.0"])
     def test_same_or_older_release_is_silent(self, latest):
@@ -163,71 +488,128 @@ class TestCheckForUpdate:
         assert get.calls == []
 
 
-class TestStartUpdateCheck:
-    def test_logs_the_notice_on_a_background_thread(self, caplog, monkeypatch):
-        from src import update_check
+class TestMonitorUpdateCheck:
+    """One check per call, publish on change, and no thread of its own."""
 
-        def fake_check(repo=None):
-            return UpdateNotice(
-                current="v0.5.0",
-                latest="v0.6.0",
-                url="https://github.com/kevinnio/palworld-monitor/releases/tag/v0.6.0",
-            )
+    def _checker(self, settings, check, published=None):
+        published = published if published is not None else []
+        return MonitorUpdateCheck(settings, published.append, check=check), published
 
-        monkeypatch.setattr(update_check, "check_for_update", fake_check)
-        monkeypatch.setattr(
-            update_check, "get_release_repo", lambda: "kevinnio/palworld-monitor"
-        )
-        with caplog.at_level(logging.INFO):
-            thread = update_check.start_update_check()
-            thread.join(timeout=5)
-
-        assert not thread.is_alive()
-        assert "v0.5.0" in caplog.text
-        assert "v0.6.0" in caplog.text
-
-    def test_startup_is_not_blocked_by_the_request(self, monkeypatch):
-        from src import update_check
-
-        entered = threading.Event()
-        unblock = threading.Event()
-
-        def blocking_check(repo=None):
-            entered.set()
-            unblock.wait(timeout=5)
-
-        monkeypatch.setattr(update_check, "check_for_update", blocking_check)
-        monkeypatch.setattr(
-            update_check, "get_release_repo", lambda: "kevinnio/palworld-monitor"
-        )
-        thread = update_check.start_update_check()
-        assert entered.wait(timeout=5)
-        # start_update_check already returned while the request is still blocked.
-        assert not unblock.is_set()
-        unblock.set()
-        thread.join(timeout=5)
-
-    def test_a_failing_check_never_raises_or_logs_a_traceback(
-        self, monkeypatch, capsys
+    def test_one_call_runs_one_check_and_publishes_a_new_release(
+        self, settings, caplog
     ):
-        from src import update_check
+        calls = []
 
-        def failing_check(repo=None):
-            raise RuntimeError("should be swallowed")
+        def check():
+            calls.append(1)
+            return notice("v0.6.0")
 
-        monkeypatch.setattr(update_check, "check_for_update", failing_check)
-        monkeypatch.setattr(
-            update_check, "get_release_repo", lambda: "kevinnio/palworld-monitor"
+        checker, published = self._checker(settings, check)
+        with caplog.at_level(logging.INFO):
+            assert checker.run_once() is True
+
+        assert calls == [1]
+        assert [item.latest for item in published] == ["v0.6.0"]
+        assert caplog.text.count("A newer monitor release is available") == 1
+
+    def test_the_same_tag_is_published_only_once(self, settings, caplog):
+        checker, published = self._checker(settings, lambda: notice("v0.6.0"))
+        with caplog.at_level(logging.INFO):
+            assert checker.run_once() is True
+            assert checker.run_once() is False
+
+        assert len(published) == 1
+        assert caplog.text.count("A newer monitor release is available") == 1
+
+    def test_a_new_tag_publishes_again(self, settings):
+        tags = iter(["v0.6.0", "v0.7.0"])
+        checker, published = self._checker(settings, lambda: notice(next(tags)))
+
+        assert checker.run_once() is True
+        assert checker.run_once() is True
+
+        assert [item.latest for item in published] == ["v0.6.0", "v0.7.0"]
+
+    def test_a_failed_check_keeps_the_last_notice(self, settings):
+        calls = []
+
+        def check():
+            calls.append(1)
+            if len(calls) == 1:
+                return notice("v0.6.0")
+            raise ConnectionError("offline")
+
+        checker, published = self._checker(settings, check)
+        assert checker.run_once() is True
+        assert checker.run_once() is False
+
+        assert [item.latest for item in published] == ["v0.6.0"]
+        assert checker.notice.latest == "v0.6.0"
+
+    def test_an_up_to_date_tick_keeps_the_last_notice(self, settings):
+        calls = []
+
+        def check():
+            calls.append(1)
+            if len(calls) == 1:
+                return notice("v0.6.0")
+            return None
+
+        checker, _ = self._checker(settings, check)
+        assert checker.run_once() is True
+        assert checker.run_once() is False
+
+        assert checker.notice.latest == "v0.6.0"
+
+    def test_close_stops_a_later_publish(self, settings):
+        published = []
+        checker = None
+
+        def check():
+            # close() is called before this check's result is published.
+            checker.close()
+            return notice("v0.6.0")
+
+        checker = MonitorUpdateCheck(settings, published.append, check=check)
+        assert checker.run_once() is False
+        assert published == []
+        assert checker.notice is None
+
+    def test_a_raising_notice_handler_is_contained(self, settings):
+        def handler(item):
+            raise RuntimeError("dashboard is gone")
+
+        checker = MonitorUpdateCheck(
+            settings,
+            handler,
+            check=lambda: notice("v0.6.0"),
         )
-        thread = update_check.start_update_check()
-        thread.join(timeout=5)
-        assert not thread.is_alive()
+        assert checker.run_once() is True
+        assert checker.notice.latest == "v0.6.0"
 
-        # The exception is swallowed inside the thread: nothing reaches stderr.
-        assert "Traceback" not in capsys.readouterr().err
+    def test_it_owns_no_thread(self, settings):
+        before = threading.active_count()
+        checker, _ = self._checker(settings, lambda: notice("v0.6.0"))
+
+        checker.run_once()
+
+        assert threading.active_count() == before
+        assert not any(t.name == "monitor-update-check" for t in threading.enumerate())
 
 
 class TestSettingsIntegration:
+    def test_the_interval_has_a_sixty_second_floor(self):
+        settings = Settings()
+        settings.updateCheck.checkInterval = 59
+        errors = []
+        settings.updateCheck.validate(errors)
+        assert any("updateCheck.checkInterval" in error for error in errors)
+
+        settings.updateCheck.checkInterval = 60
+        errors = []
+        settings.updateCheck.validate(errors)
+        assert not any("updateCheck.checkInterval" in error for error in errors)
+
     def test_cli_flag_overrides_yaml_enabled(self, tmp_path):
         path = tmp_path / "settings.yaml"
         path.write_text("updateCheck:\n  enabled: true\n", encoding="utf-8")
