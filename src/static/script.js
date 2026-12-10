@@ -21,6 +21,7 @@ function initThemeButton() {
 let lastSnapshotRevision = -1;
 let latestSnapshot = null;
 let snapshotReceivedAt = 0;
+let displayedUptimeSeconds = 0;
 let activeFilter = 'all';
 let searchQuery = '';
 const feedbackTimers = new WeakMap();
@@ -110,9 +111,19 @@ function updateUptimeDisplay(elapsed, running) {
     if (!uptimeEl) return;
 
     const base = latestSnapshot.uptimeSeconds;
-    uptimeEl.textContent = running && Number.isInteger(base)
-        ? formatDuration(base + elapsed)
-        : formatDuration(base);
+    if (!Number.isInteger(base)) {
+        // A restart clears the sample; the next run starts counting afresh.
+        displayedUptimeSeconds = 0;
+        uptimeEl.textContent = formatDuration(base);
+        return;
+    }
+
+    // The snapshot states uptime as of the read, and the tick counts from
+    // there. A snapshot can still trail the tick by its delivery time, so the
+    // counter keeps the highest value this run has shown and never steps back.
+    const live = running ? base + elapsed : base;
+    displayedUptimeSeconds = Math.max(displayedUptimeSeconds, live);
+    uptimeEl.textContent = formatDuration(displayedUptimeSeconds);
 }
 
 function updateAutoStopDisplay(elapsed, running) {
@@ -582,8 +593,11 @@ function initRosterControls() {
 function initLiveStream(streamStatus) {
     const stream = new EventSource('/stream');
     stream.onopen = () => {
-        // A restarted controller can start revisions over.
+        // A restarted controller can start revisions over, and a run that ended
+        // while disconnected cannot be told from a delayed snapshot: re-base
+        // both on the next snapshot.
         lastSnapshotRevision = -1;
+        displayedUptimeSeconds = 0;
     };
     stream.onmessage = event => {
         try {

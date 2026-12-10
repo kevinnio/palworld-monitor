@@ -152,6 +152,43 @@ class TestSupervisor:
         assert supervisor.get_snapshot()["uptimeSeconds"] is None
         assert telemetry_request().needs_version
 
+    @pytest.mark.parametrize("env", [True], indirect=True)
+    def test_snapshot_reports_uptime_as_of_the_read_between_samples(self, env):
+        """One REST sample per 30 s, but every snapshot states current uptime."""
+        start_running(env)
+        supervisor = env.supervisor
+
+        request = next(
+            r for r in supervisor.on_tick() if isinstance(r, TelemetryRequest)
+        )
+        supervisor.handle(
+            TelemetrySample(request, "v1.0.4", 90, server_name="Palpagos Island")
+        )
+        assert supervisor.get_snapshot()["uptimeSeconds"] == 90
+
+        # No new sample yet; a commit read 12 s later reports 102, not the
+        # 12 s-old sample, and it did not wait for the REST cadence.
+        env.clock.advance(12)
+        assert not any(isinstance(r, TelemetryRequest) for r in supervisor.on_tick())
+        assert supervisor.get_snapshot()["uptimeSeconds"] == 102
+        # The stored sample is untouched: the age is derived at read time.
+        assert supervisor._uptime_seconds == 90
+
+        # At the next cadence the new sample re-bases the counter forwards.
+        env.clock.advance(18)
+        refresh = next(
+            r for r in supervisor.on_tick() if isinstance(r, TelemetryRequest)
+        )
+        supervisor.handle(TelemetrySample(refresh, None, 130))
+        assert supervisor.get_snapshot()["uptimeSeconds"] == 130
+
+        # A restart clears the sample, so the next run legitimately starts over.
+        stop = supervisor.handle(StopCommand())[0]
+        env.pm.terminate_process(stop.identity)
+        supervisor.handle(StopResult(stop.generation, stop.identity, True))
+        assert supervisor.get_snapshot()["uptimeSeconds"] is None
+        assert supervisor._uptime_sampled_at is None
+
     def test_snapshot_reports_auto_stop_countdown_only_while_empty(self, env, settings):
         settings.autoStop.enabled = True
         settings.autoStop.stopDelay = 120

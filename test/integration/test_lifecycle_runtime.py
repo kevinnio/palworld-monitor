@@ -94,6 +94,38 @@ class TestLifecycleRuntime:
         runtime.close()
         assert not any(t.name == "palworld-telemetry" for t in threading.enumerate())
 
+    @pytest.mark.parametrize("runtime_env", [True], indirect=True)
+    def test_snapshot_uptime_advances_between_rest_samples(self, runtime_env):
+        """Uptime keeps moving between the 30 s telemetry fetches.
+
+        The dashboard's other half is in `script.js`: it keeps the highest value
+        it has shown in a run and starts over when the live stream reconnects,
+        since a run that ended while disconnected is indistinguishable from a
+        delayed snapshot. That reset has no Python harness; the project's only
+        browser coverage is the e2e suite.
+        """
+        runtime, supervisor, client, pm, _bus = runtime_env
+        uptime_calls = []
+
+        def get_server_uptime():
+            uptime_calls.append(1)
+            return 90
+
+        client.get_server_info = lambda: ("v1.0.4", "Palpagos")
+        client.get_server_uptime = get_server_uptime
+        pm.found = ProcessIdentity(1001, 10.0)
+        pm.alive.add(pm.found.pid)
+        runtime.start()
+        try:
+            wait_until(lambda: supervisor.get_snapshot()["uptimeSeconds"] == 90)
+
+            # Roster commits keep landing, but no second REST fetch is due.
+            supervisor._clock.advance(7)
+            wait_until(lambda: supervisor.get_snapshot()["uptimeSeconds"] == 97)
+            assert len(uptime_calls) == 1
+        finally:
+            runtime.close()
+
     def test_starts_only_four_threads(self, runtime_env):
         runtime, _supervisor, _client, _pm, _bus = runtime_env
         runtime.start()
