@@ -119,49 +119,32 @@ def test_resolve_git_repo_reads_the_origin_remote(tmp_path):
     assert run.call_args.args[0] == ["git", "config", "--get", "remote.origin.url"]
 
 
-def test_resolve_git_repo_rejects_a_non_github_remote(tmp_path):
-    with patch("src.version.subprocess.run") as run:
-        run.return_value.stdout = "https://gitlab.com/owner/repo.git\n"
-        assert resolve_git_repo(tmp_path) is None
-
-
 def test_resolve_git_repo_is_unknown_without_git(tmp_path):
     with patch("src.version.subprocess.run", side_effect=FileNotFoundError):
         assert resolve_git_repo(tmp_path) is None
 
 
-def test_frozen_build_reads_packaged_repo_only(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("packaged", "expected"),
+    [
+        ("kevinnio/palworld-monitor", "kevinnio/palworld-monitor"),
+        ("gitlab.com/owner/repo", None),
+        ("owner/repo/extra", None),
+        ("owner/../repo", None),
+        (None, None),
+    ],
+)
+def test_frozen_build_reads_packaged_repo_only(
+    tmp_path, monkeypatch, packaged, expected
+):
     monkeypatch.setattr("sys.frozen", True, raising=False)
     monkeypatch.setattr("sys._MEIPASS", str(tmp_path), raising=False)
-    (tmp_path / REPO_FILE).write_text("kevinnio/palworld-monitor", encoding="utf-8")
+    if packaged is not None:
+        (tmp_path / REPO_FILE).write_text(packaged, encoding="utf-8")
     get_release_repo.cache_clear()
     try:
         with patch("src.version.subprocess.run") as run:
-            assert get_release_repo() == "kevinnio/palworld-monitor"
+            assert get_release_repo() == expected
         run.assert_not_called()
-    finally:
-        get_release_repo.cache_clear()
-
-
-@pytest.mark.parametrize(
-    "slug", ["gitlab.com/owner/repo", "owner/repo/extra", "owner/../repo"]
-)
-def test_frozen_build_rejects_a_hostile_packaged_slug(tmp_path, monkeypatch, slug):
-    monkeypatch.setattr("sys.frozen", True, raising=False)
-    monkeypatch.setattr("sys._MEIPASS", str(tmp_path), raising=False)
-    (tmp_path / REPO_FILE).write_text(slug, encoding="utf-8")
-    get_release_repo.cache_clear()
-    try:
-        assert get_release_repo() is None
-    finally:
-        get_release_repo.cache_clear()
-
-
-def test_frozen_build_without_packaged_repo_is_unknown(tmp_path, monkeypatch):
-    monkeypatch.setattr("sys.frozen", True, raising=False)
-    monkeypatch.setattr("sys._MEIPASS", str(tmp_path), raising=False)
-    get_release_repo.cache_clear()
-    try:
-        assert get_release_repo() is None
     finally:
         get_release_repo.cache_clear()

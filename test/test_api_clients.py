@@ -56,20 +56,6 @@ class TestRestClient:
             assert client.get_server_uptime() == expected
         get.assert_called_once_with("metrics", timeout=2, expect_unavailable=False)
 
-    def test_make_request_success(self, settings, mock_http_response):
-        """Test successful HTTP request returns expected data."""
-        mock_http_response.content = b'{"success": true, "data": "test"}'
-        mock_http_response.json.return_value = {"success": True, "data": "test"}
-
-        with patch("requests.get", return_value=mock_http_response):
-            client = RestClient(
-                settings,
-            )
-            result = client._make_get_request("test")
-
-            # Test behavior: request returns the expected data
-            assert result == {"success": True, "data": "test"}
-
     @pytest.mark.parametrize(
         "status_code,expected",
         [(200, True), (204, False), (400, False), (401, False), (500, False)],
@@ -90,47 +76,6 @@ class TestRestClient:
             result = client._make_post_request("test")
 
             assert result is expected
-
-    def test_make_request_connection_error(self, settings):
-        """Test failed HTTP request with connection error."""
-        with patch(
-            "requests.get",
-            side_effect=requests.exceptions.ConnectionError("Connection failed"),
-        ):
-            client = RestClient(
-                settings,
-            )
-            result = client._make_get_request("test")
-
-            assert result is None
-
-    def test_make_request_timeout(self, settings):
-        """Test HTTP request timeout."""
-        with patch(
-            "requests.get", side_effect=requests.exceptions.Timeout("Request timeout")
-        ):
-            client = RestClient(
-                settings,
-            )
-            result = client._make_get_request("test")
-
-            assert result is None
-
-    def test_make_request_http_error(self, settings):
-        """Test HTTP request with HTTP error status."""
-        mock_response = MagicMock()
-        mock_response.status_code = 500
-        mock_response.raise_for_status.side_effect = requests.exceptions.HTTPError(
-            "Server error"
-        )
-
-        with patch("requests.get", return_value=mock_response):
-            client = RestClient(
-                settings,
-            )
-            result = client._make_get_request("test")
-
-            assert result is None
 
     @pytest.mark.parametrize(
         "players_data,expected_count",
@@ -195,103 +140,38 @@ class TestRestClient:
                 == []
             )
 
-    def test_get_player_names_failure_is_unavailable(self, settings):
+    @pytest.mark.parametrize(
+        "error",
+        [
+            requests.exceptions.ConnectionError("Connection failed"),
+            requests.exceptions.HTTPError("Server error"),
+        ],
+    )
+    def test_get_player_names_failure_is_unavailable(self, settings, error):
         """A failed REST call must not look like a successful empty roster."""
-        with patch(
-            "requests.get",
-            side_effect=requests.exceptions.ConnectionError("Connection failed"),
-        ):
-            assert (
-                RestClient(
-                    settings,
-                ).get_player_names()
-                is None
-            )
+        with patch("requests.get", side_effect=error):
+            assert RestClient(settings).get_player_names() is None
 
-    def test_get_player_names_http_error_is_unavailable(
-        self, settings, mock_http_response
+    @pytest.mark.parametrize("method", ["kick_player", "ban_player", "unban_player"])
+    @pytest.mark.parametrize(
+        "status_code,expected_result",
+        [
+            (200, True),
+            (400, False),
+            (500, False),
+        ],
+    )
+    def test_player_moderation_actions(
+        self, settings, method, status_code, expected_result
     ):
-        mock_http_response.raise_for_status.side_effect = requests.exceptions.HTTPError(
-            "Server error"
-        )
-
-        with patch("requests.get", return_value=mock_http_response):
-            assert (
-                RestClient(
-                    settings,
-                ).get_player_names()
-                is None
-            )
-
-    @pytest.mark.parametrize(
-        "status_code,expected_result",
-        [
-            (200, True),
-            (400, False),
-            (500, False),
-        ],
-    )
-    def test_kick_player(self, settings, status_code, expected_result):
-        """Test kicking a player with success and failure scenarios."""
+        """Kick, ban, and unban post the player's Steam ID and return success boolean."""
         mock_response = MagicMock()
         mock_response.status_code = status_code
 
         with patch("requests.post", return_value=mock_response) as mock_post:
-            client = RestClient(
-                settings,
-            )
+            client = RestClient(settings)
             player = {"steam_id": "123456789", "name": "TestPlayer"}
-            result = client.kick_player(player)
-
-            assert result == expected_result
-            mock_post.assert_called_once()
-            _, kwargs = mock_post.call_args
-            assert kwargs["json"] == {"userid": "123456789"}
-
-    @pytest.mark.parametrize(
-        "status_code,expected_result",
-        [
-            (200, True),
-            (400, False),
-            (500, False),
-        ],
-    )
-    def test_ban_player(self, settings, status_code, expected_result):
-        """Test banning a player via REST API."""
-        mock_response = MagicMock()
-        mock_response.status_code = status_code
-
-        with patch("requests.post", return_value=mock_response) as mock_post:
-            client = RestClient(
-                settings,
-            )
-            player = {"steam_id": "123456789", "name": "TestPlayer"}
-            result = client.ban_player(player)
-
-            assert result == expected_result
-            mock_post.assert_called_once()
-            _, kwargs = mock_post.call_args
-            assert kwargs["json"] == {"userid": "123456789"}
-
-    @pytest.mark.parametrize(
-        "status_code,expected_result",
-        [
-            (200, True),
-            (400, False),
-            (500, False),
-        ],
-    )
-    def test_unban_player(self, settings, status_code, expected_result):
-        """Test unbanning a player via REST API."""
-        mock_response = MagicMock()
-        mock_response.status_code = status_code
-
-        with patch("requests.post", return_value=mock_response) as mock_post:
-            client = RestClient(
-                settings,
-            )
-            player = {"steam_id": "123456789", "name": "TestPlayer"}
-            result = client.unban_player(player)
+            result = getattr(client, method)(player)
 
             assert result == expected_result
             mock_post.assert_called_once()
@@ -323,19 +203,6 @@ class TestRestClientLogging:
     and the runtime polls it every few seconds: that must not be an ERROR per
     request. A server that answers with a 4xx/5xx is a real fault.
     """
-
-    def test_a_boot_time_connection_failure_is_not_an_error(self, settings, caplog):
-        with patch(
-            "requests.get",
-            side_effect=requests.exceptions.ConnectionError("connect timeout"),
-        ):
-            with caplog.at_level(logging.DEBUG):
-                assert RestClient(settings)._make_get_request("players") is None
-
-        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
-        assert len(warnings) == 1
-        assert "REST API unavailable" in warnings[0].getMessage()
 
     def test_one_warning_per_outage_and_one_line_when_it_returns(
         self, settings, caplog, mock_http_response

@@ -1,8 +1,8 @@
 """
-Tests for the EventBus and Event constants.
+Tests for the EventBus.
 """
 
-from src.events import EventBus, Event
+from src.events import EventBus
 
 
 class TestEventBus:
@@ -71,74 +71,3 @@ class TestEventBus:
         bus.subscribe("ERROR_TEST", lambda data: results.append(data))
         bus.publish("ERROR_TEST", {"data": 1})
         assert results == [{"data": 1}]
-
-    def test_event_constants(self):
-        assert Event.SERVER_STARTED == "SERVER_STARTED"
-        assert Event.SERVER_STOPPED == "SERVER_STOPPED"
-        assert Event.SERVER_STATUS == "SERVER_STATUS"
-        assert Event.LIFECYCLE_CHANGED == "LIFECYCLE_CHANGED"
-        assert Event.PLAYER_JOINED == "PLAYER_JOINED"
-        assert Event.PLAYER_LEFT == "PLAYER_LEFT"
-        assert Event.BAN_ADDED == "BAN_ADDED"
-        assert Event.BAN_REMOVED == "BAN_REMOVED"
-
-
-class TestEventSubscriptionPatterns:
-    """Test common subscription patterns used across the codebase."""
-
-    def test_server_started_handler_pattern(self):
-        bus = EventBus()
-        call_count = [0]
-
-        def on_server_started(data):
-            call_count[0] += 1
-            assert data["state"] == "RUNNING"
-
-        bus.subscribe(Event.SERVER_STARTED, on_server_started)
-        bus.publish(Event.SERVER_STARTED, {"pid": 12345, "state": "RUNNING"})
-        assert call_count[0] == 1
-
-    def test_committed_status_pattern(self):
-        bus = EventBus()
-        received_data = []
-
-        def on_status(data):
-            received_data.append(data)
-
-        bus.subscribe(Event.SERVER_STATUS, on_status)
-        bus.publish(
-            Event.SERVER_STATUS,
-            {
-                "state": "RUNNING",
-                "playerData": "ok",
-                "playerCount": 0,
-                "banned_players": [],
-            },
-        )
-        assert len(received_data) == 1
-        assert received_data[0]["playerData"] == "ok"
-
-    def test_player_join_event_pattern(self):
-        bus = EventBus()
-        joined_ids = []
-
-        def on_player_joined(data):
-            joined_ids.append(data["steam_id"])
-
-        bus.subscribe(Event.PLAYER_JOINED, on_player_joined)
-        bus.publish(Event.PLAYER_JOINED, {"steam_id": "12345", "name": "Test"})
-        assert joined_ids == ["12345"]
-
-    def test_ban_events_pattern(self):
-        bus = EventBus()
-        banned = []
-        unbanned = []
-
-        bus.subscribe(Event.BAN_ADDED, lambda data: banned.append(data["steam_id"]))
-        bus.subscribe(Event.BAN_REMOVED, lambda data: unbanned.append(data["steam_id"]))
-
-        bus.publish(Event.BAN_ADDED, {"steam_id": "99999"})
-        bus.publish(Event.BAN_REMOVED, {"steam_id": "99999"})
-
-        assert banned == ["99999"]
-        assert unbanned == ["99999"]

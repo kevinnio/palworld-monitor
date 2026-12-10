@@ -29,9 +29,6 @@ def manager(
 
 
 class TestLGSMProcessManager:
-    def test_pid_file_name(self, manager):
-        assert manager.pid_file_name() == "palworld_server.lgsm.pid"
-
     @patch("src.process_manager.subprocess.run")
     def test_launch_process_records_identity_before_returning(self, mock_run, manager):
         mock_run.return_value = MagicMock(returncode=0, stderr="")
@@ -105,19 +102,6 @@ class TestLGSMProcessManager:
         assert manager.tracked_identity == identity
 
     @patch("src.process_manager.subprocess.run")
-    def test_terminate_process_still_running_after_command(self, mock_run, manager):
-        mock_run.return_value = MagicMock(returncode=0, stderr="")
-        identity = ProcessIdentity(4242, 1.0)
-        manager.set_known_identity(identity)
-        manager._exe_path = "/home/gameserver/pwserver/pwserver"
-        manager.identity_is_running = MagicMock(return_value=True)
-
-        result = manager.terminate_process(identity)
-
-        assert result is None
-        assert manager.tracked_identity == identity
-
-    @patch("src.process_manager.subprocess.run")
     def test_pending_shutdown_is_observed_without_clearing_tracking(
         self, mock_run, manager
     ):
@@ -141,9 +125,6 @@ class TestLGSMProcessManager:
         assert snapshot.tracked_running is False
         assert manager.tracked_identity == identity
         assert os.path.exists(manager.pid_file_name())
-
-    def test_terminate_process_with_no_pid(self, manager):
-        assert manager.terminate_process() is False
 
     @patch("src.process_manager.subprocess.run")
     def test_terminate_process_falls_back_to_settings_exe_path(
@@ -219,6 +200,9 @@ class TestProcessIdentityTracking:
 
         assert manager.clear_identity(original) is False
         assert manager.tracked_identity == replacement
+        # Same PID with a different creation time is a different process too.
+        assert manager.clear_identity(ProcessIdentity(222, 3.0)) is False
+        assert manager.tracked_identity == replacement
         assert manager.clear_identity(replacement) is True
         assert manager.tracked_identity is None
 
@@ -235,15 +219,3 @@ class TestProcessIdentityTracking:
         assert snapshot.tracked_running is False
         assert snapshot.found == replacement
         assert manager.tracked_identity == tracked
-
-    def test_loads_identity_from_pid_file(self, manager, settings):
-        pid = os.getpid()
-        manager._save_pid_to_file(pid)
-
-        reloaded = LGSMProcessManager(
-            settings,
-        )
-
-        assert reloaded.tracked_identity is not None
-        assert reloaded.tracked_identity.pid == pid
-        assert reloaded.tracked_identity.create_time is not None

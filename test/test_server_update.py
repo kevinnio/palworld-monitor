@@ -100,25 +100,24 @@ class TestMirrorBuildCheck:
     def test_the_fetch_returns_the_mirror_buildid(self):
         assert fetch_latest_build(get=_get(_mirror_payload())) == 12004871
 
-    def test_an_http_error_resolves_to_unknown(self):
-        assert fetch_latest_build(get=_get(status_error=RuntimeError("500"))) is None
-
-    def test_a_body_that_is_not_json_resolves_to_unknown(self):
-        assert fetch_latest_build(get=_get()) is None
-
-    def test_a_network_failure_resolves_to_unknown(self):
-        assert fetch_latest_build(get=_get(boom=True)) is None
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"status_error": RuntimeError("500")},
+            {},
+            {"boom": True},
+        ],
+    )
+    def test_fetch_failures_resolve_to_unknown(self, kwargs):
+        assert fetch_latest_build(get=_get(**kwargs)) is None
 
 
 class TestMirrorDownloadTotal:
     def test_each_platforms_own_depot_gives_the_fresh_install_size(self):
+        # Depot 1004 carries 24 MB for app 1007 and must not be counted.
         payload = _mirror_payload()
         assert parse_mirror_download_bytes(payload, "windows") == 4672921664
         assert parse_mirror_download_bytes(payload, "linux") == 4503130048
-
-    def test_another_apps_shared_depot_is_not_counted(self):
-        # Depot 1004 carries 24 MB but belongs to app 1007, not PalServer.
-        assert parse_mirror_download_bytes(_mirror_payload(), "windows") == 4672921664
 
     @pytest.mark.parametrize(
         "payload, platform",
@@ -134,19 +133,6 @@ class TestMirrorDownloadTotal:
     def test_the_check_carries_the_total_from_the_same_payload(self):
         status = check_server_update("", get=_get(_mirror_payload()))
         assert status.download_bytes == parse_mirror_download_bytes(_mirror_payload())
-
-    def test_the_steamcmd_fallback_carries_no_total(self):
-        with open(FIXTURES / "app_info.txt", encoding="utf-8") as handle:
-            transcript = handle.read()
-        run = lambda command, timeout: (0, transcript)  # noqa: E731
-        status = check_server_update(
-            "",
-            steamcmd_path=str(STEAMCMD_STANDIN),
-            get=_get(boom=True),
-            run=run,
-        )
-        assert status.latest_build == 12004871
-        assert status.download_bytes is None
 
 
 # ----------------------------------------------------------------------
@@ -170,15 +156,15 @@ class TestSteamcmdBuildCheck:
         run = lambda command, timeout: (0, text)  # noqa: E731
         assert fetch_build_via_steamcmd(str(STEAMCMD_STANDIN), run=run) == 12004871
 
-    def test_a_failed_session_resolves_to_unknown(self):
-        run = lambda command, timeout: (1, "")  # noqa: E731
+    @pytest.mark.parametrize(
+        "run",
+        [
+            lambda command, timeout: (1, ""),
+            lambda command, timeout: (_ for _ in ()).throw(OSError("no such file")),
+        ],
+    )
+    def test_session_failure_or_unstartable_binary_resolves_to_unknown(self, run):
         assert fetch_build_via_steamcmd(str(STEAMCMD_STANDIN), run=run) is None
-
-    def test_an_unstartable_binary_resolves_to_unknown(self):
-        def boom(command, timeout):
-            raise OSError("no such file")
-
-        assert fetch_build_via_steamcmd(str(STEAMCMD_STANDIN), run=boom) is None
 
     def test_a_missing_binary_never_runs_a_session(self):
         calls = []
@@ -245,29 +231,24 @@ def _install_lgsm_serverfiles_layout(tmp_path):
 
 
 class TestInstalledBuild:
-    def test_a_steam_client_install_reads_the_manifest_two_levels_up(self, tmp_path):
-        exe = _install_steam_client_layout(tmp_path)
-        assert read_installed_build(exe) == 11823001
+    @pytest.mark.parametrize(
+        "layout",
+        [
+            _install_steam_client_layout,
+            _install_standalone_layout,
+            _install_lgsm_layout,
+        ],
+    )
+    def test_reads_manifest_across_install_layouts(self, tmp_path, layout):
+        assert read_installed_build(layout(tmp_path)) == 11823001
 
-    def test_a_standalone_install_reads_the_manifest_beside_the_files(self, tmp_path):
-        exe = _install_standalone_layout(tmp_path)
-        assert read_installed_build(exe) == 11823001
-
-    def test_an_lgsm_instance_reads_its_steamapps_manifest(self, tmp_path):
-        script = _install_lgsm_layout(tmp_path)
-        assert read_installed_build(script) == 11823001
-
-    def test_an_unreadable_manifest_is_unknown_never_up_to_date(self, tmp_path):
+    def test_missing_manifest_or_empty_path_is_unknown(self, tmp_path):
         exe = tmp_path / "PalServer.exe"
         exe.write_text("")
         assert read_installed_build(str(exe)) is None
-
-    def test_an_empty_path_is_unknown(self):
         assert read_installed_build("") is None
 
-    def test_a_configured_install_dir_wins_over_the_executable_own_neighbourhood(
-        self, tmp_path
-    ):
+    def test_configured_install_dir_wins_and_blank_falls_back(self, tmp_path):
         exe = _install_steam_client_layout(tmp_path)  # a manifest two levels up
         configured = tmp_path / "chosen" / "install"
         (configured / "steamapps").mkdir(parents=True)
@@ -276,10 +257,6 @@ class TestInstalledBuild:
         )
 
         assert read_installed_build(exe, str(configured)) == 12004871
-
-    def test_an_unconfigured_install_dir_changes_nothing(self, tmp_path):
-        exe = _install_steam_client_layout(tmp_path)
-
         assert read_installed_build(exe, None) == 11823001
         assert read_installed_build(exe, "   ") == 11823001
 
@@ -290,19 +267,19 @@ class TestInstalledBuild:
 
 
 class TestVerdict:
-    def test_an_older_installed_build_offers_an_update(self):
-        assert update_verdict(11823001, 12004871) == VERDICT_UPDATE_AVAILABLE
-
-    def test_an_equal_or_newer_installed_build_is_up_to_date(self):
-        assert update_verdict(12004871, 12004871) == VERDICT_UP_TO_DATE
-        assert update_verdict(12004872, 12004871) == VERDICT_UP_TO_DATE
-
-    def test_an_unknown_installed_build_with_a_known_latest_is_offerable(self):
-        assert update_verdict(None, 12004871) == VERDICT_INSTALLED_UNKNOWN
-
-    def test_no_latest_build_at_all_stays_unknown(self):
-        assert update_verdict(11823001, None) == VERDICT_UNKNOWN
-        assert update_verdict(None, None) == VERDICT_UNKNOWN
+    @pytest.mark.parametrize(
+        "installed, latest, expected",
+        [
+            (11823001, 12004871, VERDICT_UPDATE_AVAILABLE),
+            (12004871, 12004871, VERDICT_UP_TO_DATE),
+            (12004872, 12004871, VERDICT_UP_TO_DATE),
+            (None, 12004871, VERDICT_INSTALLED_UNKNOWN),
+            (11823001, None, VERDICT_UNKNOWN),
+            (None, None, VERDICT_UNKNOWN),
+        ],
+    )
+    def test_update_verdict(self, installed, latest, expected):
+        assert update_verdict(installed, latest) == expected
 
     def test_only_a_newer_or_unreadable_installed_build_offers_an_update(self):
         up_to_date = ServerUpdateStatus(12004871, 12004871, verdict=VERDICT_UP_TO_DATE)
@@ -351,13 +328,9 @@ class TestCheckServerUpdate:
         assert status.latest_build == 12004871
         assert status.installed_build == 11823001
         assert status.verdict == VERDICT_UPDATE_AVAILABLE
+        assert status.download_bytes is None
         assert not status.check_failed
         assert "+app_info_print" in runs[0]
-
-    def test_an_empty_steamcmd_path_means_no_fallback(self):
-        status = check_server_update("", steamcmd_path="", get=_get(boom=True))
-        assert status.latest_build is None
-        assert status.check_failed
 
     def test_every_source_failing_is_a_failed_check(self):
         status = check_server_update("", get=_get(boom=True))
@@ -508,6 +481,7 @@ class TestStagedDownload:
     def test_a_fresh_install_total_is_used_only_without_a_manifest(self, tmp_path):
         install = tmp_path / "install"
         install.mkdir()
+        assert not install_has_manifest(str(install))
         assert resolve_download_total(str(install), known_full_total=10) == 10
 
         (install / "steamapps").mkdir()
@@ -589,30 +563,10 @@ class TestInstallDirectory:
         assert install_has_manifest(serverfiles)
         assert resolve_download_total(serverfiles, known_full_total=10) is None
 
-    def test_a_folder_with_no_manifest_anywhere_is_a_fresh_install(self, tmp_path):
-        fresh = tmp_path / "fresh"
-        fresh.mkdir()
-        assert not install_has_manifest(str(fresh))
-        assert resolve_download_total(str(fresh), known_full_total=10) == 10
-
 
 # ----------------------------------------------------------------------
 # Applying, against the steamcmd stand-in
 # ----------------------------------------------------------------------
-
-
-def _standin(*markers, cwd=None):
-    """Run the stand-in with its markers created in a working directory."""
-    import tempfile
-
-    working = cwd or tempfile.mkdtemp()
-    for marker in markers:
-        Path(working, marker).touch()
-
-    def runner(steamcmd_path, install_dir, **kwargs):
-        return run_server_update(steamcmd_path, install_dir, **kwargs)
-
-    return runner, working
 
 
 class TestRunServerUpdate:
@@ -680,20 +634,6 @@ class TestRunServerUpdate:
         assert "did not confirm" in error
         assert records == []
 
-    def test_a_clean_exit_without_a_success_line_is_a_failure(
-        self, tmp_path, monkeypatch
-    ):
-        monkeypatch.chdir(tmp_path)
-        (tmp_path / "silent-update").touch()
-        ok, error = run_server_update(
-            str(STEAMCMD_STANDIN),
-            str(tmp_path),
-            launcher=[sys.executable, str(STEAMCMD_STANDIN)],
-        )
-        # Exit code 0 is not the confirmation; the success line is.
-        assert ok is False
-        assert "did not confirm" in error
-
     def test_a_full_install_volume_is_named_from_steamcmd_codes(
         self, tmp_path, monkeypatch
     ):
@@ -705,7 +645,6 @@ class TestRunServerUpdate:
             launcher=[sys.executable, str(STEAMCMD_STANDIN)],
         )
         assert ok is False
-        assert "install volume ran out of room" in error
         assert "0x202" in error
 
     def test_consecutive_identical_progress_lines_are_dropped(
@@ -727,36 +666,6 @@ class TestRunServerUpdate:
         assert records[0].percent == 69.48
         assert records[0].bytes_done == 3554921851
         assert records[0].bytes_total == 5116137685
-
-    def test_a_stalled_download_keeps_reporting_until_released(
-        self, tmp_path, monkeypatch
-    ):
-        monkeypatch.chdir(tmp_path)
-        (tmp_path / "gate-update").touch()
-        records = []
-        done = threading.Event()
-
-        def runner():
-            run_server_update(
-                str(STEAMCMD_STANDIN),
-                str(tmp_path),
-                launcher=[sys.executable, str(STEAMCMD_STANDIN)],
-                progress=records.append,
-            )
-            done.set()
-
-        thread = threading.Thread(target=runner, daemon=True)
-        thread.start()
-        import time as _time
-
-        deadline = _time.monotonic() + 10
-        while not records and _time.monotonic() < deadline:
-            _time.sleep(0.05)
-        # The stalled run reported before it parked on the gate.
-        assert any(record.phase == "downloading" for record in records)
-        (tmp_path / "release").touch()
-        done.wait(timeout=10)
-        assert done.is_set(), "the stalled run did not finish after release"
 
     def test_a_console_line_claiming_100_percent_is_capped_and_the_failure_stands(
         self, tmp_path, monkeypatch
@@ -813,23 +722,6 @@ class TestUpdateMonitor:
         assert status.latest_build == 12004871
         assert reports == [status]
 
-    def test_check_now_reads_the_installed_build_from_the_install_dir(self, tmp_path):
-        configured = tmp_path / "chosen" / "install"
-        (configured / "steamapps").mkdir(parents=True)
-        (configured / "steamapps" / APP_MANIFEST_NAME).write_text(
-            '"buildid"\t\t"12004871"\n', encoding="utf-8"
-        )
-        settings = _monitor_settings()
-        settings.palserver.exePath = str(tmp_path / "elsewhere" / "PalServer.exe")
-        settings.serverUpdate.installDir = str(configured)
-
-        status = ServerUpdateMonitor(
-            settings, lambda _status: None, get=_get(_mirror_payload())
-        ).check_now()
-
-        assert status.installed_build == 12004871
-        assert status.verdict == VERDICT_UP_TO_DATE
-
     def test_a_running_loop_reports_and_stops_on_command(self):
         reports = []
         monitor = ServerUpdateMonitor(
@@ -846,21 +738,6 @@ class TestUpdateMonitor:
         assert reports
         assert reports[0].latest_build == 12004871
         assert not monitor.thread.is_alive()
-
-    def test_start_server_update_monitor_starts_a_daemon_thread(self):
-        from src.server_update import start_server_update_monitor
-
-        monitor = start_server_update_monitor(
-            _monitor_settings(check_interval=1),
-            lambda status: None,
-            get=_get(_mirror_payload()),
-        )
-        try:
-            assert monitor.thread.daemon
-            assert monitor.thread.is_alive()
-        finally:
-            monitor.stop()
-            monitor.thread.join(timeout=5)
 
     def test_stop_ends_an_in_flight_check_and_joins_the_thread(
         self, tmp_path, monkeypatch

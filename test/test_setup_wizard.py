@@ -6,9 +6,10 @@ INI auto-detection, including LGSM's `serverfiles/` install layout.
 import os
 from unittest.mock import MagicMock
 
+import pytest
 import yaml
 
-from src.setup_wizard import _default_config, _find_palserver_ini, interactive_setup
+from src.setup_wizard import _find_palserver_ini, interactive_setup
 
 
 def _write_ini(path, content='OptionSettings=(Difficulty=None,AdminPassword="")'):
@@ -84,43 +85,22 @@ class TestFindPalserverIni:
 
         assert result == str(direct_ini)
 
-    def test_falls_back_to_default_ini_direct_root(self, tmp_path):
-        exe_path = str(tmp_path / "PalServer" / "PalServer.exe")
-        default_ini = tmp_path / "PalServer" / "DefaultPalWorldSettings.ini"
-        _write_ini(default_ini, content="DEFAULT_CONTENT")
+    @pytest.mark.parametrize(
+        ("exe_rel", "root_rel"),
+        [
+            (("PalServer", "PalServer.exe"), ("PalServer",)),
+            (("pwserver", "pwserver"), ("pwserver", "serverfiles")),
+        ],
+    )
+    def test_falls_back_to_default_ini(self, tmp_path, exe_rel, root_rel):
+        exe_path = str(tmp_path.joinpath(*exe_rel))
+        root = tmp_path.joinpath(*root_rel)
+        _write_ini(root / "DefaultPalWorldSettings.ini", content="DEFAULT_CONTENT")
 
         result = _find_palserver_ini(exe_path)
 
         expected = (
-            tmp_path
-            / "PalServer"
-            / "Pal"
-            / "Saved"
-            / "Config"
-            / "WindowsServer"
-            / "PalWorldSettings.ini"
-        )
-        assert result == str(expected)
-        assert expected.read_text(encoding="utf-8") == "DEFAULT_CONTENT"
-
-    def test_falls_back_to_default_ini_under_serverfiles(self, tmp_path):
-        exe_path = str(tmp_path / "pwserver" / "pwserver")
-        default_ini = (
-            tmp_path / "pwserver" / "serverfiles" / "DefaultPalWorldSettings.ini"
-        )
-        _write_ini(default_ini, content="DEFAULT_CONTENT")
-
-        result = _find_palserver_ini(exe_path)
-
-        expected = (
-            tmp_path
-            / "pwserver"
-            / "serverfiles"
-            / "Pal"
-            / "Saved"
-            / "Config"
-            / "WindowsServer"
-            / "PalWorldSettings.ini"
+            root / "Pal" / "Saved" / "Config" / "WindowsServer" / "PalWorldSettings.ini"
         )
         assert result == str(expected)
         assert expected.read_text(encoding="utf-8") == "DEFAULT_CONTENT"
@@ -130,98 +110,63 @@ class TestFindPalserverIni:
         assert _find_palserver_ini(exe_path) is None
 
 
-class TestDefaultConfig:
-    def test_use_lgsm_defaults_false(self):
-        config = _default_config("/path/to/exe", "adminpass", "webpass")
-        assert config["palserver"]["useLGSM"] is False
-
-    def test_use_lgsm_true_is_persisted(self):
-        config = _default_config(
-            "/path/to/pwserver", "adminpass", "webpass", use_lgsm=True
-        )
-        assert config["palserver"]["useLGSM"] is True
-
-
 class TestInteractiveSetupLGSM:
-    def test_use_lgsm_prompts_for_lgsm_script_and_persists_flag(
-        self, tmp_path, monkeypatch
+    @pytest.mark.parametrize(
+        ("use_lgsm", "exe_rel", "expected_prompt", "unexpected_prompt"),
+        [
+            (True, ("pwserver", "pwserver"), "LGSM instance script", None),
+            (False, ("PalServer", "PalServer.exe"), "PalServer.exe", "LGSM"),
+        ],
+    )
+    def test_prompts_and_persists_lgsm_flag(
+        self,
+        tmp_path,
+        monkeypatch,
+        use_lgsm,
+        exe_rel,
+        expected_prompt,
+        unexpected_prompt,
     ):
-        exe_path = str(tmp_path / "pwserver" / "pwserver")
+        exe_path = str(tmp_path.joinpath(*exe_rel))
         settings_path = str(tmp_path / "settings.yaml")
 
         answers = iter([exe_path, "adminpass123", "webpass123"])
         mock_input = MagicMock(side_effect=lambda prompt: next(answers))
         monkeypatch.setattr("builtins.input", mock_input)
 
-        interactive_setup(settings_path, detected_exe=None, use_lgsm=True)
+        interactive_setup(settings_path, detected_exe=None, use_lgsm=use_lgsm)
 
         prompts = [call.args[0] for call in mock_input.call_args_list]
-        assert "LGSM instance script" in prompts[0]
+        assert expected_prompt in prompts[0]
+        if unexpected_prompt:
+            assert unexpected_prompt not in prompts[0]
 
         with open(settings_path, "r") as f:
             saved = yaml.safe_load(f)
-        assert saved["palserver"]["useLGSM"] is True
+        assert saved["palserver"]["useLGSM"] is use_lgsm
         assert saved["palserver"]["exePath"] == exe_path
 
-    def test_quoted_exe_path_is_stored_unquoted(self, tmp_path, monkeypatch):
-        """A path pasted with wrapping quotes must not keep them (regression:
-        the quoted value failed validation and the app would not start)."""
-        exe_path = str(tmp_path / "PalServer" / "PalServer.exe")
+    @pytest.mark.parametrize(
+        ("quote", "use_lgsm", "exe_rel"),
+        [
+            ('"', False, ("PalServer", "PalServer.exe")),
+            ("'", False, ("PalServer", "PalServer.exe")),
+            ('"', True, ("pwserver", "pwserver")),
+        ],
+    )
+    def test_quoted_exe_path_is_stored_unquoted(
+        self, tmp_path, monkeypatch, quote, use_lgsm, exe_rel
+    ):
+        """A path pasted with wrapping quotes must not keep them."""
+        exe_path = str(tmp_path.joinpath(*exe_rel))
         settings_path = str(tmp_path / "settings.yaml")
 
-        answers = iter([f'"{exe_path}"', "adminpass123", "webpass123"])
+        answers = iter([f"{quote}{exe_path}{quote}", "adminpass123", "webpass123"])
         mock_input = MagicMock(side_effect=lambda prompt: next(answers))
         monkeypatch.setattr("builtins.input", mock_input)
 
-        interactive_setup(settings_path, detected_exe=None, use_lgsm=False)
-
-        with open(settings_path, "r") as f:
-            saved = yaml.safe_load(f)
-        assert saved["palserver"]["exePath"] == exe_path
-
-    def test_single_quoted_exe_path_is_stored_unquoted(self, tmp_path, monkeypatch):
-        exe_path = str(tmp_path / "PalServer" / "PalServer.exe")
-        settings_path = str(tmp_path / "settings.yaml")
-
-        answers = iter([f"'{exe_path}'", "adminpass123", "webpass123"])
-        mock_input = MagicMock(side_effect=lambda prompt: next(answers))
-        monkeypatch.setattr("builtins.input", mock_input)
-
-        interactive_setup(settings_path, detected_exe=None, use_lgsm=False)
+        interactive_setup(settings_path, detected_exe=None, use_lgsm=use_lgsm)
 
         with open(settings_path, "r") as f:
             saved = yaml.safe_load(f)
         assert saved["palserver"]["exePath"] == exe_path
-
-    def test_quoted_lgsm_script_is_stored_unquoted(self, tmp_path, monkeypatch):
-        """The LGSM branch shares the same cleaning: quotes are stripped too."""
-        script_path = str(tmp_path / "pwserver" / "pwserver")
-        settings_path = str(tmp_path / "settings.yaml")
-
-        answers = iter([f'"{script_path}"', "adminpass123", "webpass123"])
-        mock_input = MagicMock(side_effect=lambda prompt: next(answers))
-        monkeypatch.setattr("builtins.input", mock_input)
-
-        interactive_setup(settings_path, detected_exe=None, use_lgsm=True)
-
-        with open(settings_path, "r") as f:
-            saved = yaml.safe_load(f)
-        assert saved["palserver"]["exePath"] == script_path
-
-    def test_default_prompts_for_palserver_exe(self, tmp_path, monkeypatch):
-        exe_path = str(tmp_path / "PalServer" / "PalServer.exe")
-        settings_path = str(tmp_path / "settings.yaml")
-
-        answers = iter([exe_path, "adminpass123", "webpass123"])
-        mock_input = MagicMock(side_effect=lambda prompt: next(answers))
-        monkeypatch.setattr("builtins.input", mock_input)
-
-        interactive_setup(settings_path, detected_exe=None, use_lgsm=False)
-
-        prompts = [call.args[0] for call in mock_input.call_args_list]
-        assert "PalServer.exe" in prompts[0]
-        assert "LGSM" not in prompts[0]
-
-        with open(settings_path, "r") as f:
-            saved = yaml.safe_load(f)
-        assert saved["palserver"]["useLGSM"] is False

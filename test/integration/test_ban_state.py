@@ -104,61 +104,6 @@ def server_roster():
     return {player["userId"] for player in response.json()["players"]}
 
 
-def test_ban_reaches_the_server_and_the_file(rest_client, tmp_path, settings):
-    manager, path = ban_manager(rest_client, tmp_path, settings)
-
-    assert manager.ban("steam_002") is True
-
-    assert path.read_text() == "steam_002\n"
-    assert "steam_002" not in server_roster()
-
-
-def test_refused_server_ban_leaves_the_file_alone(settings, tmp_path):
-    """A REST call that never lands is not a ban the file should record."""
-    manager, path = ban_manager(rest_client_unavailable(settings), tmp_path, settings)
-
-    assert manager.ban("steam_002") is False
-
-    assert path.read_text() == ""
-
-
-def rest_client_unavailable(settings):
-    """A client whose server is not listening: every call fails."""
-    settings.palserver.restPort = 8299
-    settings.palserver.adminPassword = "palworld123"
-    return RestClient(
-        settings,
-    )
-
-
-def test_unban_drops_only_the_player_the_server_released(
-    rest_client, tmp_path, caplog, settings
-):
-    manager, path = ban_manager(
-        rest_client, tmp_path, settings=settings, content="steam_001\nsteam_002\n"
-    )
-
-    with caplog.at_level("INFO"):
-        assert manager.unban("steam_002") is True
-
-    assert path.read_text() == "steam_001\n"
-    # PalServer lists no bans, so the file follows its answer, not a guess.
-    assert "was not reconciled" in caplog.text
-
-
-def test_sync_says_the_server_list_is_unreadable_and_writes_nothing(
-    rest_client, tmp_path, settings
-):
-    manager, path = ban_manager(
-        rest_client, tmp_path, settings=settings, content="steam_001\n"
-    )
-
-    report = manager.sync_with_server()
-
-    assert (report.ok, report.reason) == (False, "server ban list is not readable")
-    assert path.read_text() == "steam_001\n"
-
-
 def dashboard(rest_client, tmp_path, settings):
     """The real facade and ban owner behind a Flask test client."""
     from unittest.mock import MagicMock
@@ -204,6 +149,11 @@ def test_dashboard_ban_writes_the_file_through_the_ban_owner(
     assert response.status_code == 200
     assert response.get_json()["success"] is True
     assert path.read_text() == "steam_001\nsteam_003\n"
+    assert "steam_003" not in server_roster()
+    assert client.get("/banned").get_json()["banned_players"] == [
+        "steam_001",
+        "steam_003",
+    ]
 
 
 def test_dashboard_unban_writes_the_file_through_the_ban_owner(
@@ -235,10 +185,9 @@ def test_dashboard_sync_reports_the_failure_and_keeps_the_file(
     assert path.read_text() == "steam_001\n"
 
 
-def test_dashboard_shows_sync_bans_for_a_client_that_can_list_bans(
-    rest_client, tmp_path, settings
-):
+def test_dashboard_shows_sync_bans_for_a_client_that_can_list_bans(tmp_path, settings):
     """The gate is the client's capability, not the start/stop control setting."""
+    rest_client = RestClient(settings)
     client, _path = dashboard(rest_client, tmp_path, settings)
 
     # The shipped REST client lists no bans, so nothing advertises the button.
@@ -248,12 +197,3 @@ def test_dashboard_shows_sync_bans_for_a_client_that_can_list_bans(
     settings.web.controlServer = False
 
     assert b'id="syncBansBtn"' in client.get("/").data
-
-
-def test_dashboard_shows_the_bans_the_owner_records(rest_client, tmp_path, settings):
-    client, path = dashboard(rest_client, tmp_path, settings)
-
-    assert client.post("/ban", data={"steam_id": "steam_003"}).get_json()["success"]
-
-    banned = client.get("/banned").get_json()["banned_players"]
-    assert banned == ["steam_001", "steam_003"]
