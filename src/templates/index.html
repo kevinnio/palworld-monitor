@@ -86,14 +86,18 @@
                     <button type="button" class="filter-chip" data-filter="offline" aria-pressed="false">Offline</button>
                     <button type="button" class="filter-chip" data-filter="banned" aria-pressed="false">Banned</button>
                 </div>
-                <label class="search-field">
-                    {{ icon('search') }}
-                    <input id="playerSearch" type="search" placeholder="Search name or Steam ID…" aria-label="Search players by name or Steam ID" autocomplete="off">
-                </label>
+                <div class="roster-search">
+                    <label class="search-field">
+                        {{ icon('search') }}
+                        <input id="playerSearch" type="search" placeholder="Search name or Steam ID…" aria-label="Search players by name or Steam ID" autocomplete="off">
+                    </label>
+                    <button id="searchClear" type="button" class="search-clear" aria-label="Clear player search" title="Clear player search" style="display: none;">{{ icon('close') }}</button>
+                    <span id="searchCount" class="search-count" role="status" aria-live="polite" style="display: none;"></span>
+                </div>
             </div>
             <p id="playerDataStatus" class="player-data-status" role="status" style="display: none;"></p>
             <div id="moderationFeedback" class="action-feedback" role="status" aria-live="polite"></div>
-            <div id="playersInfo" tabindex="-1"><p class="empty-roster">Loading player roster…</p></div>
+            <div id="playersInfo" class="roster-scroll" role="region" tabindex="0" aria-label="Player roster"><p class="empty-roster">Loading player roster…</p></div>
         </section>
 
         <aside class="panel station" aria-labelledby="stationTitle">

@@ -176,9 +176,13 @@ button, input { font: inherit; }
 .filter-chip[aria-pressed="true"] {
     background: var(--accent-bg); border-color: var(--accent); color: var(--accent);
 }
+.roster-search {
+    display: flex; align-items: center; gap: 6px;
+    flex: 1 1 200px; min-width: 0; max-width: 360px;
+}
 .search-field {
     position: relative; display: inline-flex; align-items: center;
-    flex: 1 1 180px; max-width: 260px;
+    flex: 1 1 auto; min-width: 0; max-width: none;
 }
 .search-field .icon {
     position: absolute; left: 10px; width: 15px; height: 15px; color: var(--muted); pointer-events: none;
@@ -189,9 +193,52 @@ button, input { font: inherit; }
     background: var(--bg); color: var(--text); font-size: 13px;
 }
 .search-field input::placeholder { color: var(--muted); }
+.search-clear {
+    display: inline-flex; align-items: center; justify-content: center; flex: none;
+    width: 30px; height: 30px; padding: 0;
+    border: 1px solid var(--line); border-radius: 8px;
+    background: var(--raised); color: var(--muted); cursor: pointer;
+}
+.search-clear:hover { border-color: var(--accent); color: var(--text); }
+.search-clear .icon { width: 14px; height: 14px; }
+.search-count {
+    flex: none; white-space: nowrap;
+    font: 600 12px var(--mono); color: var(--muted);
+}
+
+/* The roster grows with its content and only caps at roughly one screen, so
+   a quiet server keeps a compact panel. The cap is in viewport units so a
+   short window still leaves the toolbar and heading visible. */
+.roster-scroll {
+    max-height: clamp(220px, 62vh, 560px);
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    --roster-fade-size: 14px;
+}
+/* A clipped row at the bottom fades under a strip of the panel surface, so
+   the cut reads as "there is more" instead of broken. The strip is sticky and
+   pinned to the scrollport; script.js sets data-scroll to start, middle, end
+   or none from the measured position. The sticky column header already marks
+   the top edge, so no top strip is drawn over it. */
+.roster-scroll::after {
+    content: ""; position: sticky; left: 0; bottom: 0; z-index: 1; display: block;
+    height: var(--roster-fade-size); margin-top: calc(-1 * var(--roster-fade-size));
+    pointer-events: none; opacity: 0; transition: opacity .12s ease;
+    background: linear-gradient(transparent, var(--surface));
+}
+.roster-scroll[data-scroll="start"]::after,
+.roster-scroll[data-scroll="middle"]::after { opacity: 1; }
+.roster-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 .players-table { width: 100%; border-collapse: collapse; }
-.players-table th { text-align: left; font: 700 10px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); background: var(--raised); }
+.players-table th {
+    position: sticky; top: 0; z-index: 1;
+    text-align: left; font: 700 10px var(--mono); letter-spacing: .12em; text-transform: uppercase;
+    color: var(--muted); background: var(--raised);
+    box-shadow: inset 0 -1px 0 var(--line);
+}
 .players-table th, .players-table td { padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .players-table tr:last-child td { border-bottom: 0; }
 .players-table th:first-child, .players-table td:first-child { padding-left: 18px; }
@@ -226,6 +273,16 @@ button, input { font: inherit; }
 .status-banned, .player-actions .ban-btn { color: var(--danger); }
 .player-actions > div { display: flex; flex-wrap: wrap; gap: 5px; }
 .player-actions button { min-height: 34px; padding: 5px 9px; font-size: 12px; }
+.players-table .roster-summary-row td { background: var(--surface); }
+.roster-summary-toggle {
+    display: inline-flex; align-items: center; gap: 8px; min-height: 34px; padding: 5px 11px;
+    border: 1px dashed var(--line); border-radius: 8px; background: var(--raised);
+    color: var(--muted); font-size: 12px; font-weight: 650; cursor: pointer;
+}
+.roster-summary-toggle:hover { border-color: var(--accent); color: var(--text); }
+.roster-summary-toggle::after { content: "▾"; font-size: 11px; transition: transform .15s ease; }
+.roster-summary-toggle[aria-expanded="true"]::after { transform: rotate(180deg); }
+.roster-summary-note { color: var(--muted); font-size: 12px; font-weight: 600; }
 .empty-roster { padding: 35px 18px; text-align: center; color: var(--muted); }
 .player-data-status { padding: 10px 18px; background: var(--raised); color: var(--warning); font-size: 13px; border-bottom: 1px solid var(--line); }
 
@@ -354,8 +411,18 @@ button, input { font: inherit; }
     .panel-heading { padding: 12px; gap: 8px; }
     .tile-icon { width: 34px; height: 34px; }
     .roster-toolbar { padding: 10px 12px; }
-    .search-field { max-width: none; flex-basis: 100%; }
+    .roster-search { flex: 1 1 100%; max-width: none; }
+    .search-field { flex-basis: auto; }
     .search-field input { min-height: 40px; font-size: 16px; }
+    .search-clear { width: 36px; height: 36px; }
+    .search-count { font-size: 12px; }
+    .roster-scroll { max-height: clamp(240px, 52vh, 420px); }
+    .players-table .roster-summary-row { display: block; }
+    .players-table .roster-summary-row td {
+        display: block; margin: 10px; padding: 8px 10px;
+        background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+    }
+    .roster-summary-toggle { width: 100%; justify-content: space-between; min-height: 40px; }
     .filter-chip { min-height: 36px; padding: 6px 11px; }
     .copy-btn { width: 32px; height: 32px; }
     .player-steam-id { max-width: 150px; }
