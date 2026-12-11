@@ -60,6 +60,9 @@ real PalServer or unrelated service on those ports. Setup steps and test details
   REST API does not report its own ban list, so with the shipped client the
   button is not shown; the dashboard says when a change follows the server's
   answer without being confirmed against that list.
+- Switch between System, Dark, and Light modes and eight Pal-inspired themes
+  (Cattiva, Sekhmet, Solenne, Chillet, Dupin, Eidrolon, Zoe, and Lamball) from
+  the header Appearance menu.
 
 ### Dashboard screenshots
 
