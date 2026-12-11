@@ -7,11 +7,16 @@ Tests run in-process without needing an actual HTTP server or browser.
 """
 
 from html import unescape
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+import logging
+import re
 import threading
 import time
 
 import pytest
+
+from src.web_server import DEFAULT_PALETTE, PALETTES
 
 
 class TestLoginPageRendering:
@@ -269,7 +274,117 @@ class TestIndexPageRendering:
     ):
         auth_client.set_cookie("theme", cookie)
         html = auth_client.get(path).get_data(as_text=True)
-        assert f'<html lang="en" data-theme="{theme}">' in html
+        assert f'<html lang="en" data-theme="{theme}" data-palette="cattiva">' in html
+        mode_button = self._radio_button(html, "theme-mode-option", "data-mode", theme)
+        assert 'aria-checked="true"' in mode_button
+        assert 'tabindex="0"' in mode_button
+
+    @pytest.mark.parametrize("path", ["/", "/login"])
+    @pytest.mark.parametrize(
+        "cookie,expected",
+        [
+            ("cattiva", "cattiva"),
+            ("sekhmet", "sekhmet"),
+            ("solenne", "solenne"),
+            ("chillet", "chillet"),
+            ("dupin", "dupin"),
+            ("eidrolon", "eidrolon"),
+            ("zoe", "zoe"),
+            ("lamball", "lamball"),
+            ("nonexistent", "cattiva"),
+            (None, "cattiva"),
+        ],
+    )
+    def test_dashboard_and_login_share_palette_preference(
+        self, auth_client, path, cookie, expected
+    ):
+        if cookie is not None:
+            auth_client.set_cookie("palette", cookie)
+        html = auth_client.get(path).get_data(as_text=True)
+        assert f'<html lang="en" data-theme="system" data-palette="{expected}">' in html
+        assert (
+            f'<img class="mascot" data-mascot-img src="/static/mascots/{expected}.webp"'
+            f' alt="" data-mascot-palette="{expected}">' in html
+        )
+        palette_button = self._radio_button(
+            html, "theme-swatch-option", "data-palette", expected
+        )
+        assert 'aria-checked="true"' in palette_button
+        assert 'tabindex="0"' in palette_button
+
+    @pytest.mark.parametrize("path", ["/", "/login"])
+    def test_missing_mascot_asset_falls_back_to_default_and_warns(
+        self, settings, tmp_path, caplog, path
+    ):
+        static_dir = tmp_path / "static"
+        (static_dir / "mascots").mkdir(parents=True)
+        (static_dir / "mascots" / "cattiva.webp").write_bytes(b"")
+
+        with caplog.at_level(logging.WARNING):
+            server = make_settings_server(settings, static_folder=static_dir)
+
+        assert any(
+            "Mascot asset missing for palette 'chillet'" in rec.message
+            and DEFAULT_PALETTE.mascot in rec.message
+            for rec in caplog.records
+        )
+
+        test_client = server.app.test_client()
+        if path == "/":
+            login = test_client.post(
+                "/login",
+                data={
+                    "username": settings.web.username,
+                    "password": settings.web.password,
+                },
+                follow_redirects=False,
+            )
+            assert login.status_code == 302
+        test_client.set_cookie("palette", "chillet")
+        html = test_client.get(path).get_data(as_text=True)
+
+        assert 'data-palette="chillet"' in html
+        assert (
+            f'<img class="mascot" data-mascot-img src="/static/{DEFAULT_PALETTE.mascot}"'
+            ' alt="" data-mascot-palette="cattiva">' in html
+        )
+
+    def test_missing_static_folder_and_missing_default_mascot_warnings(
+        self, settings, tmp_path, caplog
+    ):
+        missing_static = tmp_path / "missing_static"
+        with caplog.at_level(logging.WARNING):
+            make_settings_server(settings, static_folder=missing_static)
+
+        static_warnings = [
+            rec.message for rec in caplog.records if rec.levelno == logging.WARNING
+        ]
+        assert len(static_warnings) == 1
+        assert "Static folder unavailable" in static_warnings[0]
+
+        caplog.clear()
+        static_dir = tmp_path / "static"
+        (static_dir / "mascots").mkdir(parents=True)
+        with caplog.at_level(logging.WARNING):
+            make_settings_server(settings, static_folder=static_dir)
+
+        default_warnings = [
+            rec.message
+            for rec in caplog.records
+            if DEFAULT_PALETTE.mascot in rec.message
+            and "Default mascot asset missing" in rec.message
+        ]
+        assert len(default_warnings) == 1
+        assert "falling back to mascots/cattiva.webp" not in default_warnings[0]
+
+    def test_palettes_have_matching_css_rules_and_mascot_assets(self):
+        static_dir = Path(__file__).resolve().parents[2] / "src" / "static"
+        styles = (static_dir / "styles.css").read_text(encoding="utf-8")
+
+        for palette in PALETTES:
+            assert f':root[data-palette="{palette.id}"]' in styles
+            assert f'.theme-swatch[data-palette="{palette.id}"]' in styles
+            assert (static_dir / palette.mascot).is_file()
 
     def test_dashboard_hides_controls_when_web_control_is_disabled(
         self, auth_client, settings
@@ -289,6 +404,16 @@ class TestIndexPageRendering:
     def _tag(html, element_id):
         start = html.index(f'id="{element_id}"')
         return html[start : html.index(">", start)]
+
+    @staticmethod
+    def _radio_button(html, css_class, attr_name, attr_value):
+        match = re.search(
+            rf'<button\b[^>]*class="{re.escape(css_class)}"'
+            rf'[^>]*{re.escape(attr_name)}="{re.escape(attr_value)}"[^>]*>',
+            html,
+        )
+        assert match is not None
+        return match.group(0)
 
 
 class TestSnapshotFreshnessOnRequests:
@@ -468,7 +593,7 @@ class TestSessionTimeoutRedirectsToLogin:
         assert "/login" in response.headers["Location"]
 
 
-def make_settings_server(settings):
+def make_settings_server(settings, static_folder=None):
     """Build a WebServer from *settings* so its own section values are wired in."""
     from unittest.mock import MagicMock
     from src.events import EventBus
@@ -483,7 +608,9 @@ def make_settings_server(settings):
         "players": [],
         "banned_players": [],
     }
-    server = WebServer(controller, settings=settings, bus=EventBus())
+    server = WebServer(
+        controller, settings=settings, bus=EventBus(), static_folder=static_folder
+    )
     server.app.config["WTF_CSRF_ENABLED"] = False
     return server
 

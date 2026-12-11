@@ -12,7 +12,9 @@
 # copies or substantial portions of the Software.
 
 import contextlib
+from dataclasses import dataclass
 import os
+from pathlib import Path
 import sys
 import socket
 import json
@@ -52,6 +54,28 @@ _RATE_LIMIT_EXEMPT_ENDPOINTS = frozenset({"login", "static"})
 BUG_REPORT_URL = "https://github.com/kevinnio/palworld-monitor/issues/new"
 
 
+@dataclass(frozen=True)
+class Palette:
+    id: str
+    label: str
+    mascot: str  # path relative to static/
+
+
+DEFAULT_PALETTE = Palette("cattiva", "Cattiva", "mascots/cattiva.webp")
+PALETTES = (
+    DEFAULT_PALETTE,
+    Palette("sekhmet", "Sekhmet", "mascots/sekhmet.webp"),
+    Palette("solenne", "Solenne", "mascots/solenne.webp"),
+    Palette("chillet", "Chillet", "mascots/chillet.webp"),
+    Palette("dupin", "Dupin", "mascots/dupin.webp"),
+    Palette("eidrolon", "Eidrolon", "mascots/eidrolon.webp"),
+    Palette("zoe", "Zoe", "mascots/zoe.webp"),
+    Palette("lamball", "Lamball", "mascots/lamball.webp"),
+)
+PALETTE_IDS = frozenset(p.id for p in PALETTES)
+THEME_MODES = ("system", "dark", "light")
+
+
 def format_duration(seconds) -> str:
     """Format a non-negative integer duration in seconds as e.g. '1h 2m 3s'."""
     if type(seconds) is not int or seconds < 0:
@@ -72,6 +96,7 @@ class WebServer:
         palworld_controller: PalWorldController,
         bus: EventBus,
         settings,
+        static_folder=None,
     ):
         """Initialize the web server with a PalWorld controller instance.
 
@@ -79,6 +104,7 @@ class WebServer:
             palworld_controller: Instance of PalWorldController to handle server operations
             bus: Notification bus carrying committed lifecycle/roster state
             settings: The application settings instance this app runs with.
+            static_folder: Optional override for Flask's static asset directory.
         """
         self._settings = settings
         self.palworld_controller = palworld_controller
@@ -88,11 +114,17 @@ class WebServer:
             base = sys._MEIPASS
         else:
             base = os.path.dirname(__file__)
+        resolved_static = (
+            os.fspath(static_folder)
+            if static_folder is not None
+            else os.path.join(base, "static")
+        )
         self.app = Flask(
             __name__,
             template_folder=os.path.join(base, "templates"),
-            static_folder=os.path.join(base, "static"),
+            static_folder=resolved_static,
         )
+        self._mascot_paths, self._mascot_palette_ids = self._resolve_mascot_paths()
         self.ip = "Unknown"
 
         self._lock = threading.RLock()
@@ -303,6 +335,39 @@ class WebServer:
             "autoStop": {"stopDelay": round(self._settings.autoStop.stopDelay)},
         }
 
+    def _resolve_mascot_paths(self) -> tuple[dict[str, str], dict[str, str]]:
+        """Resolve each palette's mascot path and framing palette ID once at startup."""
+        static_root = Path(self.app.static_folder) if self.app.static_folder else None
+        if static_root is None or not static_root.is_dir():
+            logging.warning(
+                "Static folder unavailable (%s); using default mascot paths",
+                self.app.static_folder,
+            )
+            return (
+                {palette.id: DEFAULT_PALETTE.mascot for palette in PALETTES},
+                {palette.id: DEFAULT_PALETTE.id for palette in PALETTES},
+            )
+
+        paths: dict[str, str] = {}
+        palette_ids: dict[str, str] = {}
+        for palette in PALETTES:
+            if (static_root / palette.mascot).is_file():
+                paths[palette.id] = palette.mascot
+                palette_ids[palette.id] = palette.id
+            else:
+                if palette.id == DEFAULT_PALETTE.id:
+                    logging.warning("Default mascot asset missing (%s)", palette.mascot)
+                else:
+                    logging.warning(
+                        "Mascot asset missing for palette '%s' (%s); falling back to %s",
+                        palette.id,
+                        palette.mascot,
+                        DEFAULT_PALETTE.mascot,
+                    )
+                paths[palette.id] = DEFAULT_PALETTE.mascot
+                palette_ids[palette.id] = DEFAULT_PALETTE.id
+        return paths, palette_ids
+
     def _register_routes(self):
         """Register Flask routes with the application."""
 
@@ -312,9 +377,26 @@ class WebServer:
             params = {"template": "bug_report.yml"}
             if version:
                 params["monitor-version"] = version
+            theme_cookie = request.cookies.get("theme")
+            theme_mode = theme_cookie if theme_cookie in THEME_MODES else "system"
+            palette_cookie = request.cookies.get("palette")
+            palette = (
+                palette_cookie if palette_cookie in PALETTE_IDS else DEFAULT_PALETTE.id
+            )
             return {
                 "monitor_version": version,
                 "bug_report_url": f"{BUG_REPORT_URL}?{urlencode(params)}",
+                "theme_mode": theme_mode,
+                "palette": palette,
+                "palettes": PALETTES,
+                "mascot_urls": {
+                    pid: url_for("static", filename=rel)
+                    for pid, rel in self._mascot_paths.items()
+                },
+                "mascot_palette_ids": self._mascot_palette_ids,
+                "default_mascot_url": url_for(
+                    "static", filename=DEFAULT_PALETTE.mascot
+                ),
             }
 
         @self.app.route("/login", methods=["GET", "POST"])

@@ -290,6 +290,9 @@ def test_scroll_fade_follows_scroll_resize_and_rebuild(roster_page):
     expect(region).to_have_attribute("data-scroll", "middle")
 
     # A rebuilt table keeps the measured state, and the fade follows the theme.
+    light_surface = page.evaluate(
+        "getComputedStyle(document.querySelector('.panel')).backgroundColor"
+    )
     light_fade = page.evaluate(
         "getComputedStyle(document.getElementById('playersInfo'), '::after')"
         ".backgroundImage"
@@ -308,12 +311,16 @@ def test_scroll_fade_follows_scroll_resize_and_rebuild(roster_page):
     )
     expect(region).to_have_attribute("data-scroll", "middle")
     page.evaluate("document.documentElement.dataset.theme = 'dark'")
+    dark_surface = page.evaluate(
+        "getComputedStyle(document.querySelector('.panel')).backgroundColor"
+    )
     dark_fade = page.evaluate(
         "getComputedStyle(document.getElementById('playersInfo'), '::after')"
         ".backgroundImage"
     )
-    assert "rgb(251, 253, 248)" in light_fade
-    assert "rgb(20, 33, 31)" in dark_fade
+    assert light_surface != dark_surface
+    assert light_surface in light_fade
+    assert dark_surface in dark_fade
 
 
 def test_header_stays_put_while_the_list_scrolls(roster_page):

@@ -18,6 +18,7 @@
     {% elif name == 'search' %}<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
     {% elif name == 'close' %}<path d="M6 6l12 12M18 6 6 18"/>
     {% elif name == 'download' %}<path d="M12 3v12m-5-5 5 5 5-5M4 21h16"/>
+    {% elif name == 'palette' %}<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1a1.6 1.6 0 0 1 1.7-1.7h2c3 0 5.5-2.5 5.5-5.5C22 6 17.5 2 12 2z"/>
     {% endif %}
 </svg>
 {%- endmacro %}
@@ -25,7 +26,7 @@
 <a class="bug-report-link" href="{{ url }}" target="_blank" rel="noopener noreferrer"
     aria-label="Report a bug on GitHub (opens in a new tab)">Report a bug {{ icon('external') }}</a>
 {%- endmacro %}
-<html lang="en" data-theme="{{ request.cookies.get('theme') if request.cookies.get('theme') in ('light', 'dark') else 'system' }}">
+<html lang="en" data-theme="{{ theme_mode }}" data-palette="{{ palette }}">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -43,7 +44,42 @@
                 <strong>{{ app_name }}</strong>
             </div>
             <div class="header-actions">
-                <button id="themeToggle" class="btn icon-btn" type="button" aria-label="Change color theme">{{ icon('monitor', 'theme-icon-system') }}{{ icon('moon', 'theme-icon-dark') }}{{ icon('sun', 'theme-icon-light') }}</button>
+                <div class="theme-menu">
+                    <button id="themeMenuButton" class="btn icon-btn" type="button"
+                            aria-haspopup="dialog" aria-expanded="false" aria-controls="themeMenu"
+                            aria-label="Appearance">{{ icon('palette') }}</button>
+                    <div id="themeMenu" class="theme-menu-panel" role="dialog" aria-label="Appearance"
+                         data-default-mascot="{{ default_mascot_url }}" hidden>
+                        <div class="theme-menu-section">
+                            <div class="theme-menu-heading">Mode</div>
+                            <div class="theme-mode-group" role="radiogroup" aria-label="Mode">
+                                {% for mode_id, mode_label, mode_icon in [('system', 'System', 'monitor'), ('dark', 'Dark', 'moon'), ('light', 'Light', 'sun')] %}
+                                <button type="button" role="radio" class="theme-mode-option"
+                                        data-mode="{{ mode_id }}"
+                                        aria-checked="{{ 'true' if mode_id == theme_mode else 'false' }}"
+                                        tabindex="{{ '0' if mode_id == theme_mode else '-1' }}">
+                                    {{ icon(mode_icon) }}<span>{{ mode_label }}</span>
+                                </button>
+                                {% endfor %}
+                            </div>
+                        </div>
+                        <div class="theme-menu-section">
+                            <div class="theme-menu-heading">Theme</div>
+                            <div class="theme-palette-group" role="radiogroup" aria-label="Pal theme">
+                                {% for p in palettes %}
+                                <button type="button" role="radio" class="theme-swatch-option"
+                                        data-palette="{{ p.id }}" data-label="{{ p.label }}" data-mascot="{{ mascot_urls[p.id] }}"
+                                        data-mascot-palette="{{ mascot_palette_ids[p.id] }}"
+                                        aria-checked="{{ 'true' if p.id == palette else 'false' }}"
+                                        tabindex="{{ '0' if p.id == palette else '-1' }}">
+                                    <span class="theme-swatch" data-palette="{{ p.id }}" aria-hidden="true"></span>
+                                    <span>{{ p.label }}</span>
+                                </button>
+                                {% endfor %}
+                            </div>
+                        </div>
+                    </div>
+                </div>
                 {% block header_actions %}{% endblock %}
             </div>
         </div>
