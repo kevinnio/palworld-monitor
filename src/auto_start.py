@@ -179,6 +179,41 @@ class AutoStartManager:
             return False
         return True
 
+    @staticmethod
+    def _has_real_fd(sock):
+        """True only when *sock* exposes a real non-negative integer fd.
+
+        Rejects stand-in sockets such as ``MagicMock``, where ``int(mock)``
+        evaluates to ``1`` and would silently register stdout on Linux epoll.
+        """
+        try:
+            fd = sock.fileno()
+        except (AttributeError, OSError, TypeError, ValueError):
+            return False
+        return isinstance(fd, int) and not isinstance(fd, bool) and fd >= 0
+
+    def _open_selector(self, sock):
+        """Return ``(selector, wake_read, wake_write)`` for *sock*, or None."""
+        if not self._has_real_fd(sock):
+            return None
+        selector = selectors.DefaultSelector()
+        wake_read = wake_write = None
+        try:
+            wake_read, wake_write = socket.socketpair()
+            wake_read.setblocking(False)
+            wake_write.setblocking(False)
+            self._wake_sender = wake_write
+            selector.register(wake_read, selectors.EVENT_READ, "wake")
+            selector.register(sock, selectors.EVENT_READ, "udp")
+        except (AttributeError, KeyError, OSError, TypeError, ValueError):
+            self._wake_sender = None
+            selector.close()
+            for wake in (wake_read, wake_write):
+                if wake is not None:
+                    wake.close()
+            return None
+        return selector, wake_read, wake_write
+
     def wait_for_player_connection(self):
         """Wait for a player connection packet. Returns True if detected, False otherwise."""
         while not self.is_aborting:
@@ -187,20 +222,12 @@ class AutoStartManager:
             if sock is None:
                 return False
 
-            selector = selectors.DefaultSelector()
-            wake_read = wake_write = None
+            setup = self._open_selector(sock)
+            if setup is None:
+                # A stand-in socket (tests), or one closed meanwhile.
+                return self._read_player_packet(sock, retry_on_timeout=True)
+            selector, wake_read, wake_write = setup
             try:
-                try:
-                    wake_read, wake_write = socket.socketpair()
-                    wake_read.setblocking(False)
-                    wake_write.setblocking(False)
-                    self._wake_sender = wake_write
-                    selector.register(wake_read, selectors.EVENT_READ, "wake")
-                    selector.register(sock, selectors.EVENT_READ, "udp")
-                except (AttributeError, KeyError, OSError, TypeError, ValueError):
-                    # A stand-in socket (tests), or one closed meanwhile.
-                    return self._read_player_packet(sock, retry_on_timeout=True)
-
                 if self.is_aborting:
                     return False
                 for key, _mask in selector.select():
