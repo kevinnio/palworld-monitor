@@ -284,10 +284,20 @@ function renderServerUpdate(info) {
     if (!card || !info) return;
 
     const running = Boolean(info.running);
+    const queued = Boolean(info.queued);
+    const errorMessage = running ? '' : info.error || '';
+    const showCard =
+        running ||
+        queued ||
+        Boolean(errorMessage) ||
+        Boolean(info.checkFailed) ||
+        info.verdict === 'update_available' ||
+        info.verdict === 'installed_unknown';
+    setVisible('serverUpdateCard', showCard);
+
     const progress = running && info.progress ? info.progress : null;
     byId('serverUpdateText').textContent = serverUpdateText(info);
 
-    const errorMessage = running ? '' : info.error || '';
     setVisible('serverUpdateError', Boolean(errorMessage));
     if (errorMessage) byId('serverUpdateError').textContent = errorMessage;
 
@@ -622,13 +632,14 @@ function setVisible(id, visible) {
     element.style.display = visible ? '' : 'none';
 }
 
+const DEFAULT_SERVER_NAME = 'Palworld Server';
+
 function updateServerNameUI(serverName) {
     const el = byId('serverName');
     if (!el) return;
 
     const clean = typeof serverName === 'string' ? serverName.trim() : '';
-    el.textContent = clean;
-    el.style.display = clean ? '' : 'none';
+    el.textContent = clean || DEFAULT_SERVER_NAME;
 }
 
 function updateServerStatusUI(state) {
@@ -1312,6 +1323,22 @@ function initRosterControls() {
             }
             event.preventDefault();
             search.focus();
+        });
+    }
+
+    for (const button of document.querySelectorAll('.reveal-btn[data-reveal-target]')) {
+        button.addEventListener('click', () => {
+            const target = byId(button.dataset.revealTarget);
+            if (!target || !target.dataset.ip) return;
+            target.textContent = target.dataset.ip;
+            target.classList.remove('ip-masked');
+            target.removeAttribute('aria-label');
+            button.style.display = 'none';
+            const copyBtn = document.querySelector(`.copy-btn[data-copy-target="${target.id}"]`);
+            if (copyBtn) {
+                copyBtn.style.display = '';
+                copyBtn.focus();
+            }
         });
     }
 

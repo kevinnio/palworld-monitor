@@ -69,7 +69,8 @@ class TestSuccessfulLoginFlow:
 
         dashboard = auth_client.get("/")
         assert dashboard.status_code == 200
-        assert b"Dashboard" in dashboard.data
+        assert b'id="serverName"' in dashboard.data
+        assert b"Player roster" in dashboard.data
 
 
 class TestFailedLoginFlow:
@@ -207,9 +208,13 @@ class TestIndexPageRendering:
 
         html = auth_client.get("/").get_data(as_text=True)
 
-        assert f":{settings.palserver.port}</span>" in html
-        assert f":{settings.web.port}</span>" not in html
+        assert f':{settings.palserver.port}"' in html
+        assert f':{settings.web.port}"' not in html
+        assert 'id="revealIpBtn"' in html
         assert 'data-copy-target="IP"' in html
+        assert "••••••••</span>" in html
+        copy_tag = html.split('id="copyIpBtn"', 1)[1].split(">", 1)[0]
+        assert "display: none;" in copy_tag
 
     @pytest.mark.parametrize(
         "enabled,running", [(False, False), (False, True), (True, False), (True, True)]

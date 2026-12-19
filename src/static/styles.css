@@ -518,22 +518,25 @@ button, input { font: inherit; }
 .hero { display: grid; grid-template-columns: minmax(0, 1fr) 44%; min-height: 210px; border-radius: 20px; }
 .hero-copy { position: relative; z-index: 1; align-self: center; padding: 26px 32px; }
 .hero-label { display: flex; align-items: center; gap: 8px; color: var(--hero-label); }
-.hero-title-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; margin-top: 8px; }
 .hero h1 {
-    font-size: clamp(2.1rem, 4.1vw, 3.4rem); font-weight: 800;
-    line-height: 1.02; letter-spacing: -.05em;
-}
-.hero-subtitle {
-    color: var(--hero-sub); font-size: 15px; font-weight: 600;
-    padding: 3px 10px; border-radius: 999px;
-    background: var(--hero-chip-bg); border: 1px solid var(--hero-chip-border);
-    max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    margin-top: 8px;
+    font-size: clamp(1.9rem, 3.6vw, 3.1rem); font-weight: 800;
+    line-height: 1.04; letter-spacing: -.045em; overflow-wrap: anywhere;
 }
 .hero-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 18px; min-height: 40px; }
 .hero-btn { background: var(--hero-btn-bg); border-color: var(--hero-btn-border); color: var(--hero-text); }
 .server-badge > span {
     display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 6px 12px;
     border: 1px solid var(--hero-btn-border); border-radius: 30px; background: var(--hero-badge-bg); font-weight: 700; font-size: 13px;
+}
+.server-badge > .status-on {
+    background: #1b6f3e; border-color: #2f9e5b; color: #f4fff7;
+}
+.server-badge > .status-off {
+    background: #9f2d38; border-color: #d64e5b; color: #fff5f5;
+}
+.server-badge > .status-transitional {
+    background: #7d5110; border-color: #c98a28; color: #fffaf0;
 }
 .server-badge span::before, .status-pill::before, #streamStatus::before {
     content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none;
@@ -795,16 +798,24 @@ button, input { font: inherit; }
 .feedback-dismiss:hover { opacity: 1; background: rgba(128, 128, 128, .15); }
 .station-body .action-feedback { margin-top: 12px; padding: 8px 10px; border-radius: 8px; border-bottom: 0; }
 
-.station-body { padding: 8px 18px 18px; }
+.station { display: flex; flex-direction: column; }
+.station-body { padding: 8px 18px 18px; flex: 1; display: flex; flex-direction: column; }
 .station-list { margin: 0; }
 .station-list > div { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .station-list dt { color: var(--muted); font-size: 13px; }
 .station-list dd { margin: 0; text-align: right; font: 600 12px var(--mono); overflow-wrap: anywhere; }
+.ip-masked { color: var(--muted); letter-spacing: .12em; }
 #streamStatus::before { margin-right: 6px; vertical-align: 1px; }
 #streamStatus[data-connection="live"] { color: var(--accent); }
 #streamStatus[data-connection="pending"] { color: var(--warning); }
 .refresh-btn { margin-top: 15px; width: 100%; }
-.bug-report-row { margin-top: 12px; padding-top: 4px; border-top: 1px solid var(--line); }
+.bug-report-row {
+    margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.station-updated { color: var(--muted); font: 500 11px var(--mono); white-space: nowrap; }
+.station-body > .auto-stop { margin-bottom: 14px; }
+.station-body > .refresh-btn:last-of-type { margin-bottom: 14px; }
 .bug-report-link {
     display: inline-flex; align-items: center; gap: 6px; min-height: 44px;
     color: var(--accent); font-size: 13px; font-weight: 650; text-underline-offset: 3px;
@@ -927,7 +938,7 @@ button, input { font: inherit; }
 .info-message { color: var(--accent); }
 
 @media (min-width: 901px) {
-    .dashboard-grid { grid-template-columns: minmax(0, 1fr) minmax(280px, .44fr); }
+    .dashboard-grid { grid-template-columns: minmax(0, 1fr) minmax(280px, .44fr); align-items: stretch; }
 }
 
 @media (max-width: 660px) {
@@ -947,7 +958,7 @@ button, input { font: inherit; }
     .dashboard { padding-top: 20px; }
     .hero { display: flex; flex-direction: column; min-height: 0; }
     .hero-copy { align-self: stretch; padding: 20px 18px 0; }
-    .hero h1 { font-size: clamp(2rem, 10vw, 3rem); }
+    .hero h1 { font-size: clamp(1.8rem, 8.5vw, 2.6rem); }
     .hero-controls { margin-top: 14px; }
     .hero-art {
         position: relative; inset: auto; min-height: 118px;

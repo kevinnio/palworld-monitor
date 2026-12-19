@@ -55,6 +55,6 @@ def logged_in_page(page, app_process):
     page.locator("button[type='submit']").click(timeout=10000)
     page.wait_for_url(f"{BASE_URL}/", timeout=15000)
 
-    expect(page.get_by_role("heading", name="Dashboard", exact=True)).to_be_visible()
+    expect(page.locator("#serverName")).to_be_visible()
     expect(page.get_by_role("heading", name="Player roster")).to_be_visible()
     return page

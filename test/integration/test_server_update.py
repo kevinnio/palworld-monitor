@@ -462,26 +462,42 @@ class TestDashboardSurface:
         assert not self._is_hidden(html, "updateServerBtn")
 
     @pytest.mark.parametrize(
-        ("server_update", "expected"),
+        ("server_update", "visible", "expected"),
         [
             (
                 {"verdict": "up_to_date", "latestBuild": 11823001},
+                False,
                 "Up to date (build 11823001).",
             ),
             (
                 {"verdict": "installed_unknown", "installedBuild": None},
+                True,
                 "Installed build unreadable — the newest build is 12004871.",
             ),
             (
                 {"verdict": "update_available"},
+                True,
                 "Build 12004871 is available.",
+            ),
+            (
+                {"verdict": None, "checkFailed": True},
+                True,
+                "The build check failed.",
+            ),
+            (
+                {"verdict": None, "checkFailed": False},
+                False,
+                "Checking for updates…",
             ),
         ],
     )
-    def test_the_build_card_copy_per_verdict(self, settings, server_update, expected):
+    def test_the_build_card_copy_per_verdict(
+        self, settings, server_update, visible, expected
+    ):
         settings.serverUpdate.enabled = True
         settings.serverUpdate.steamcmdPath = "steamcmd"
         html = self._render(settings, self._update_payload(**server_update))
+        assert self._is_hidden(html, "serverUpdateCard") is (not visible)
         paragraph = html.split('id="serverUpdateText"', 1)[1].split("</p>", 1)[0]
 
         assert expected in paragraph
