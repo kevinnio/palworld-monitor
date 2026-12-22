@@ -230,6 +230,13 @@ def _install_lgsm_serverfiles_layout(tmp_path):
     return str(script)
 
 
+def _write_manifest(path, buildid):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f'"AppState"\n{{\n\t"buildid"\t\t"{buildid}"\n}}\n', encoding="utf-8"
+    )
+
+
 class TestInstalledBuild:
     @pytest.mark.parametrize(
         "layout",
@@ -259,6 +266,30 @@ class TestInstalledBuild:
         assert read_installed_build(exe, str(configured)) == 12004871
         assert read_installed_build(exe, None) == 11823001
         assert read_installed_build(exe, "   ") == 11823001
+
+    def test_newer_outer_steam_manifest_is_the_installed_build(self, tmp_path):
+        """Steam updated the outer library manifest; the nested one is stale."""
+        exe = _install_steam_client_layout(tmp_path)
+        outer = tmp_path / "steamapps" / APP_MANIFEST_NAME
+        install = tmp_path / "steamapps" / "common" / "PalServer"
+        nested = install / "steamapps" / APP_MANIFEST_NAME
+        _write_manifest(outer, 27199143)
+        _write_manifest(nested, 25247047)
+
+        assert read_installed_build(exe) == 27199143
+        assert read_installed_build(exe, str(install)) == 27199143
+
+    def test_newer_nested_steamcmd_manifest_is_the_installed_build(self, tmp_path):
+        """steamcmd updated the nested manifest; the outer one stayed stale."""
+        exe = _install_steam_client_layout(tmp_path)
+        outer = tmp_path / "steamapps" / APP_MANIFEST_NAME
+        install = tmp_path / "steamapps" / "common" / "PalServer"
+        nested = install / "steamapps" / APP_MANIFEST_NAME
+        _write_manifest(outer, 27199143)
+        _write_manifest(nested, 27406539)
+
+        assert read_installed_build(exe) == 27406539
+        assert read_installed_build(exe, str(install)) == 27406539
 
 
 # ----------------------------------------------------------------------
@@ -593,6 +624,103 @@ class TestRunServerUpdate:
         # headless flags, and success is confirmed by its output.
         assert "@ShutdownOnFailedCommand" in argv
         assert "@NoPromptForPassword" in argv
+
+    def test_force_install_dir_precedes_login(self, tmp_path, monkeypatch):
+        """A force_install_dir after login is ignored by steamcmd."""
+        monkeypatch.chdir(tmp_path)
+        ok, error = run_server_update(
+            str(STEAMCMD_STANDIN),
+            str(tmp_path),
+            launcher=[sys.executable, str(STEAMCMD_STANDIN)],
+        )
+        assert ok is True, error
+        args = (tmp_path / "argv").read_text(encoding="utf-8").split("---")[0]
+        arguments = args.splitlines()
+        assert arguments.index("+force_install_dir") < arguments.index("+login")
+
+    def _run_marker(self, tmp_path, monkeypatch, marker, **kwargs):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / marker).touch()
+        kwargs.setdefault("poll_interval", 0.02)
+        return run_server_update(
+            str(STEAMCMD_STANDIN),
+            str(tmp_path),
+            launcher=[sys.executable, str(STEAMCMD_STANDIN)],
+            **kwargs,
+        )
+
+    def test_force_install_dir_warning_fails_even_with_a_success_line(
+        self, tmp_path, monkeypatch
+    ):
+        """steamcmd reporting its default library as up to date proves nothing."""
+        _write_manifest(tmp_path / "steamapps" / APP_MANIFEST_NAME, 12004871)
+        ok, error = self._run_marker(
+            tmp_path,
+            monkeypatch,
+            "wrong-order-update",
+            expected_build=12004871,
+        )
+        assert ok is False
+        assert "force_install_dir" in error
+        assert "logon" in error
+
+    def test_already_up_to_date_succeeds_when_the_target_manifest_matches(
+        self, tmp_path, monkeypatch
+    ):
+        _write_manifest(tmp_path / "steamapps" / APP_MANIFEST_NAME, 12004871)
+        ok, error = self._run_marker(
+            tmp_path,
+            monkeypatch,
+            "up-to-date-update",
+            expected_build=12004871,
+        )
+        assert ok is True, error
+
+    def test_already_up_to_date_fails_when_the_target_manifest_is_older(
+        self, tmp_path, monkeypatch
+    ):
+        _write_manifest(tmp_path / "steamapps" / APP_MANIFEST_NAME, 11823001)
+        ok, error = self._run_marker(
+            tmp_path,
+            monkeypatch,
+            "up-to-date-update",
+            expected_build=12004871,
+        )
+        assert ok is False
+        assert "11823001" in error
+        assert "12004871" in error
+
+    def test_already_up_to_date_fails_when_the_newest_build_is_unknown(
+        self, tmp_path, monkeypatch
+    ):
+        _write_manifest(tmp_path / "steamapps" / APP_MANIFEST_NAME, 12004871)
+        ok, error = self._run_marker(
+            tmp_path, monkeypatch, "up-to-date-update", expected_build=None
+        )
+        assert ok is False
+        assert "unknown" in error
+
+    def test_fully_installed_fails_when_the_target_manifest_is_behind(
+        self, tmp_path, monkeypatch
+    ):
+        ok, error = self._run_marker(
+            tmp_path, monkeypatch, "plain-update", expected_build=27406539
+        )
+        assert ok is False
+        assert "12004871" in error
+        assert "27406539" in error
+
+    def test_fully_installed_fails_when_the_target_manifest_is_unreadable(
+        self, tmp_path, monkeypatch
+    ):
+        ok, error = self._run_marker(
+            tmp_path,
+            monkeypatch,
+            "no-manifest-update",
+            expected_build=12004871,
+        )
+        assert ok is False
+        assert "manifest is unreadable" in error
 
     def test_a_validation_attempt_passes_validate_to_the_binary(
         self, tmp_path, monkeypatch

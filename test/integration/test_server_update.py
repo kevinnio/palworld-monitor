@@ -141,6 +141,7 @@ class TestApplyingAnUpdate:
         assert "+app_update" in argv
         assert "2394010" in argv
         assert "+login" in argv
+        assert argv.index("+force_install_dir") < argv.index("+login")
         assert "validate" not in argv  # a first attempt does not verify
         # No save: the server is already down, and the ordinary stop paths
         # are covered as they are — the save is the update's own.
@@ -457,8 +458,7 @@ class TestDashboardSurface:
         html = self._render(settings, self._update_payload())
 
         assert 'id="serverUpdateCard"' in html
-        assert "Build 12004871 is available." in html
-        assert "installed" not in html.lower()
+        assert "Installed build 11823001 — build 12004871 is available." in html
         assert not self._is_hidden(html, "updateServerBtn")
 
     @pytest.mark.parametrize(
@@ -476,6 +476,11 @@ class TestDashboardSurface:
             ),
             (
                 {"verdict": "update_available"},
+                True,
+                "Installed build 11823001 — build 12004871 is available.",
+            ),
+            (
+                {"verdict": "update_available", "installedBuild": None},
                 True,
                 "Build 12004871 is available.",
             ),
@@ -502,7 +507,9 @@ class TestDashboardSurface:
 
         assert expected in paragraph
         if server_update["verdict"] == "update_available":
-            assert "installed" not in paragraph.lower()
+            assert (
+                "11823001" in paragraph or server_update.get("installedBuild") is None
+            )
 
     def test_an_update_is_not_offered_without_a_configured_steamcmd(self, settings):
         settings.serverUpdate.enabled = True
