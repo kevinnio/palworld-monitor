@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en" data-palette="cattiva">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>palworld-monitor: Sleep Your Palworld Server When Empty</title>
+  <meta name="description" content="Tired of coming back to hungry Pals and degraded buildings? palworld-monitor puts your Palworld server to sleep when everyone logs off and wakes it up when a friend joins.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="palworld-monitor: Sleep Your Palworld Server When Empty">
+  <meta property="og:description" content="Tired of coming back to hungry Pals and degraded buildings? palworld-monitor puts your Palworld server to sleep when everyone logs off and wakes it up when a friend joins.">
+  <meta property="og:image" content="assets/dashboard-cattiva-desktop.webp">
+  <meta name="theme-color" content="#170f10">
+  <link rel="icon" href="assets/cattiva-icon.png" type="image/png" sizes="192x192">
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <div class="page-shell">
+    <div class="backdrop" aria-hidden="true"></div>
+
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="#main-content" aria-label="palworld-monitor home">
+          <img class="brand-icon" src="assets/cattiva-icon.png" alt="palworld-monitor Cattiva icon" width="32" height="32">
+          <span class="brand-name">palworld-monitor</span>
+          <span class="version-pill">v0.7.0</span>
+        </a>
+
+        <div class="palette-switcher" role="group" aria-label="Preview Pal theme">
+          <button type="button" class="palette-btn" data-palette-btn="cattiva" aria-pressed="true">Cattiva</button>
+          <button type="button" class="palette-btn" data-palette-btn="sekhmet" aria-pressed="false">Sekhmet</button>
+          <button type="button" class="palette-btn" data-palette-btn="solenne" aria-pressed="false">Solenne</button>
+        </div>
+      </div>
+    </header>
+
+    <main id="main-content" class="splash">
+      <div class="container splash-stage">
+        <div class="splash-copy">
+          <div class="mascot-badge">
+            <span id="activePaletteLabel">Free for Windows &amp; Linux</span>
+          </div>
+
+          <h1>Tired of coming back to hungry Pals and degraded buildings?</h1>
+
+          <p class="splash-text">
+            palworld-monitor puts your server to sleep when everyone logs off and wakes it up when a friend joins.
+            Your base stays how you left it.
+            Manage players, bans, and updates from your phone or PC.
+          </p>
+
+          <div class="splash-actions">
+            <a
+              id="downloadCta"
+              class="btn btn-primary"
+              href="https://github.com/kevinnio/palworld-monitor/releases"
+              target="_blank"
+              rel="noopener noreferrer"
+            >Download v0.7.0</a>
+            <a
+              class="btn btn-secondary"
+              href="https://github.com/kevinnio/palworld-monitor"
+              target="_blank"
+              rel="noopener noreferrer"
+            >GitHub</a>
+          </div>
+
+          <p id="altDownloads" class="alt-downloads">
+            Direct download:
+            <a href="https://github.com/kevinnio/palworld-monitor/releases/latest/download/palworld-monitor-windows.exe">Windows</a>
+            ·
+            <a href="https://github.com/kevinnio/palworld-monitor/releases/latest/download/palworld-monitor-linux">Linux</a>
+          </p>
+        </div>
+
+        <figure class="splash-shot">
+          <div class="shot-frame">
+            <picture id="dashboardPicture">
+              <source id="dashboardSourceMobile" media="(max-width: 768px)" srcset="assets/dashboard-cattiva-mobile.webp">
+              <img
+                id="dashboardScreenshot"
+                src="assets/dashboard-cattiva-desktop.webp"
+                alt="palworld-monitor Cattiva theme dashboard showing live server status, player list, and controls"
+                width="1280"
+                height="900"
+              >
+            </picture>
+          </div>
+        </figure>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span>MIT License · Based on <a href="https://www.buymeacoffee.com/nomomo" target="_blank" rel="noopener noreferrer">nomomo</a>'s original script</span>
+        <nav class="footer-links" aria-label="Links">
+          <a href="https://github.com/kevinnio/palworld-monitor/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+          <a href="https://github.com/kevinnio/palworld-monitor/issues/new?template=bug_report.yml" target="_blank" rel="noopener noreferrer">Report a bug</a>
+        </nav>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>
