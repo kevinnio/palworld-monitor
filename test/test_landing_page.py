@@ -208,8 +208,10 @@ def test_agents_md_documents_landing_page_and_release_rule():
     agents_text = AGENTS_MD.read_text(encoding="utf-8")
     lower = agents_text.lower()
 
-    assert "release maintenance" in lower
+    assert "## Landing Page" in agents_text
     assert "docs/" in agents_text
+    assert "ui/ux" in lower
+    assert "version" in lower
     assert "release" in lower
 
     assert "## Codebase Map" in agents_text

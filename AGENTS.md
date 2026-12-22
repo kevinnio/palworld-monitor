@@ -14,9 +14,9 @@ Explore the codebase before making changes. Uses `uv` for dependencies and comma
 - `uv run poe format` — ruff format
 - `uv run poe build-exe` — build a Windows exe into `dist/`
 
-## Release Maintenance
+## Landing Page
 
-- **Update the landing page (`docs/`) on every release**: Whenever cutting a new release (version bump in `pyproject.toml` / `v*` git tag), update `docs/index.html` (version badges/labels, release download references, new/changed feature highlights, and refreshed screenshots in `docs/assets/` if the dashboard UI changed) and re-run `uv run python tools/verify_landing_page.py` and `uv run poe test` before tagging.
+The public splash page lives in `docs/` (served by GitHub Pages from `main`) and showcases the app with theme-matched desktop and mobile dashboard screenshots under `docs/assets/`. It must be updated whenever the dashboard UI/UX or app version changes: refresh the `cattiva`, `sekhmet`, and `solenne` screenshots if the dashboard look or flow changes, bump version labels on every release (`pyproject.toml` / `v*` tag), and run `uv run python tools/verify_landing_page.py` and `uv run poe test` before pushing or tagging.
 
 ## Guiding Principles
 
