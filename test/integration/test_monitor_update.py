@@ -354,7 +354,7 @@ class TestTheCard:
 
         html = auth_client.get("/").get_data(as_text=True)
 
-        # Rendered server-side, not left for script.js to fill in.
+        # Rendered server-side, not left for the dashboard modules to fill in.
         assert 'id="monitorUpdateCard"' in html
         assert 'id="releaseNotesDialog"' in html
         assert "Monitor v0.7.0" in html
@@ -366,7 +366,7 @@ class TestTheNotesEdges:
 
     The gradient strips are the region's own CSS pseudo-elements, so the
     dialog keeps its markup and the strips stay out of the accessibility
-    tree; script.js only sets `data-scroll` from the measured scroll
+    tree; the dashboard modules only set `data-scroll` from the measured scroll
     position. These tests pin what the server renders and the stylesheet
     those states depend on. Which edge is faded at the start, middle and end
     of a real scroll is browser layout, checked in a browser rather than here.
@@ -384,7 +384,7 @@ class TestTheNotesEdges:
 
         # The region is keyboard-scrollable and labelled, and it joins the same
         # scroll-fade helper the roster uses. With no state attribute the
-        # stylesheet shows no fade, and script.js measures it when it opens.
+        # stylesheet shows no fade, and the dashboard modules measure it when it opens.
         assert (
             'class="release-notes-scroll scroll-fade" tabindex="0" role="region" '
             'aria-label="Release notes"' in dialog

@@ -1,6 +1,6 @@
 """Browser checks for the bounded player roster.
 
-The roster is rendered entirely by `script.js`, so the Python unit and
+The roster is rendered entirely by the dashboard modules, so the Python unit and
 integration suites cannot exercise it. This module drives the real dashboard
 in Chromium with a 104-player snapshot: default collapse, expansion, sticky
 header, the no-op snapshot signature, search reveal, keyboard shortcuts, the
