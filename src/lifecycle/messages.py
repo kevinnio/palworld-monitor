@@ -127,6 +127,8 @@ class ServerUpdateRequest:
     ``known_full_total`` is the newest build's full download size from the
     build check: the runner uses it only for an install folder that has no
     appmanifest, because an update transfers just the changed chunks.
+    ``expected_build`` is the newest build the check knows, so the runner can
+    confirm the target manifest actually reached it.
     """
 
     generation: int
@@ -134,6 +136,7 @@ class ServerUpdateRequest:
     steamcmd_path: str
     validate: bool
     known_full_total: Optional[int] = None
+    expected_build: Optional[int] = None
 
 
 @dataclass(frozen=True)

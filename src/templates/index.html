@@ -5,7 +5,7 @@
 {%- elif su.queued -%}Update queued — it runs when the server stops.
 {%- elif su.checkFailed -%}The build check failed.
 {%- elif su.verdict == 'up_to_date' -%}Up to date (build {{ su.installedBuild }}).
-{%- elif su.verdict == 'update_available' -%}Build {{ su.latestBuild }} is available.
+{%- elif su.verdict == 'update_available' -%}{% if su.installedBuild is not none %}Installed build {{ su.installedBuild }} — build {{ su.latestBuild }} is available.{% else %}Build {{ su.latestBuild }} is available.{% endif %}
 {%- elif su.verdict == 'installed_unknown' -%}Installed build unreadable — the newest build is {{ su.latestBuild }}.
 {%- else -%}Checking for updates…
 {%- endif -%}

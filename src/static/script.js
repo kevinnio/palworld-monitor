@@ -259,7 +259,11 @@ function serverUpdateText(info) {
     if (info.queued) return 'Update queued — it runs when the server stops.';
     if (info.checkFailed) return 'The build check failed.';
     if (info.verdict === 'up_to_date') return `Up to date (build ${info.installedBuild}).`;
-    if (info.verdict === 'update_available') return `Build ${info.latestBuild} is available.`;
+    if (info.verdict === 'update_available') {
+        return info.installedBuild != null
+            ? `Installed build ${info.installedBuild} — build ${info.latestBuild} is available.`
+            : `Build ${info.latestBuild} is available.`;
+    }
     if (info.verdict === 'installed_unknown') return `Installed build unreadable — the newest build is ${info.latestBuild}.`;
     return 'Checking for updates…';
 }

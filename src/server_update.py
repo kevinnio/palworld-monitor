@@ -62,11 +62,16 @@ PROGRESS_HEARTBEAT_SECONDS = 5.0
 STAGED_DOWNLOAD_FOLDER = "downloading"
 
 # SteamCMD's exit codes are historically unreliable, so a run counts as an
-# update only on the lines steamcmd itself confirms with.
-SUCCESS_MARKERS = (
-    f"Success! App '{STEAM_APP_ID}' fully installed.",
-    "already up to date.",
-)
+# update only on the lines steamcmd itself confirms with, cross-checked against
+# the appmanifest in the target install folder.
+FULLY_INSTALLED_MARKER = f"Success! App '{STEAM_APP_ID}' fully installed."
+UP_TO_DATE_MARKER = "already up to date."
+SUCCESS_MARKERS = (FULLY_INSTALLED_MARKER, UP_TO_DATE_MARKER)
+# SteamCMD prints this when ``+force_install_dir`` arrived after ``+login`` and
+# ignored it, operating on its own default library instead of the target. A run
+# that says it never touched the requested install is a failure, whatever
+# success line follows.
+FORCE_INSTALL_DIR_WARNING = "force_install_dir before logon"
 # Staging happens on the install volume: steamcmd's 0x202 (and 0x602/0x606
 # for write failures) mean the volume ran out of room, not that the update
 # is broken. Named instead of pre-checked against free space.
@@ -414,33 +419,30 @@ def _manifest_paths(folder):
     return paths
 
 
-def _manifest_candidates(exe_path, install_dir=None):
-    """Where the appmanifest may live, closest to the server files first.
+def _highest_manifest_build(paths):
+    """The highest buildid among readable manifests in *paths*, or None.
 
-    A configured ``serverUpdate.installDir`` comes first: it is the folder
-    ``+force_install_dir`` names, so the appmanifest steamcmd writes there is
-    the build that is installed, whatever the executable's own neighbourhood
-    holds. After that come the roots
-    ``setup_wizard._palserver_install_roots()`` knows — the exe's own folder
-    and, under LinuxGSM, the instance's ``serverfiles`` — each searched by
-    ``_manifest_paths``, which is also what finds a Steam-client install's
-    manifest in the parent ``steamapps`` folder.
+    An install can carry more than one real appmanifest: a Steam-client install
+    has the outer ``steamapps/appmanifest_<appid>.acf`` that Steam updates, and
+    a previous steamcmd run may have left a nested
+    ``<install>/steamapps/appmanifest_<appid>.acf`` that steamcmd updates. Each
+    updater only advances its own copy, so the newest manifest (the highest
+    buildid) is the installed build whichever tool updated last. Unreadable or
+    missing manifests are skipped; no readable manifest at all stays None.
     """
-    candidates = []
+    best = None
+    for path in paths:
+        buildid = _read_manifest_buildid(path)
+        if buildid is not None and (best is None or buildid > best):
+            best = buildid
+    return best
 
-    def add_many(paths):
-        for path in paths:
-            if path not in candidates:
-                candidates.append(path)
 
-    configured = (install_dir or "").strip()
-    if configured:
-        add_many(_manifest_paths(configured))
-
-    if exe_path:
-        for root in _palserver_install_roots(exe_path):
-            add_many(_manifest_paths(root))
-    return candidates
+def _read_install_dir_build(install_dir):
+    """The highest buildid among the manifests found under *install_dir*."""
+    if not install_dir:
+        return None
+    return _highest_manifest_build(_manifest_paths(install_dir))
 
 
 def read_installed_build(exe_path, install_dir=None):
@@ -449,12 +451,25 @@ def read_installed_build(exe_path, install_dir=None):
     Unreadable stays unknown, never "up to date": a manifest that is missing
     or malformed means the installed build cannot be confirmed. *install_dir*
     is the configured ``serverUpdate.installDir``, the folder an update writes
-    its own appmanifest into.
+    its own appmanifest into; when it has a readable manifest, that install's
+    newest manifest wins. Otherwise the roots derived from *exe_path* are
+    searched. Within either install every manifest found for it is considered
+    and the highest buildid wins, because Steam updates the outer Steam-library
+    manifest while steamcmd updates a nested manifest inside the install folder.
     """
-    for candidate in _manifest_candidates(exe_path, install_dir):
-        buildid = _read_manifest_buildid(candidate)
+    configured = (install_dir or "").strip()
+    if configured:
+        buildid = _read_install_dir_build(configured)
         if buildid is not None:
             return buildid
+
+    if exe_path:
+        paths = []
+        for root in _palserver_install_roots(exe_path):
+            for path in _manifest_paths(root):
+                if path not in paths:
+                    paths.append(path)
+        return _highest_manifest_build(paths)
     return None
 
 
@@ -700,6 +715,8 @@ class _ProgressReporter:
         self._last_percent = None
         self._last_published = started
         self.confirmed = False
+        self.confirmed_marker = None
+        self.force_install_dir_warning = False
         self.disk_code = None
 
     def publish(self, record):
@@ -722,8 +739,15 @@ class _ProgressReporter:
 
     def report_line(self, line):
         """Fold one console line in; True when it carried progress."""
-        if not self.confirmed and any(marker in line for marker in SUCCESS_MARKERS):
-            self.confirmed = True
+        if FORCE_INSTALL_DIR_WARNING in line.casefold():
+            self.force_install_dir_warning = True
+        if self.confirmed_marker is None:
+            if FULLY_INSTALLED_MARKER in line:
+                self.confirmed = True
+                self.confirmed_marker = "fully_installed"
+            elif UP_TO_DATE_MARKER in line:
+                self.confirmed = True
+                self.confirmed_marker = "up_to_date"
         if self.disk_code is None:
             self.disk_code = next(
                 (code for code in DISK_SPACE_CODES if code in line), None
@@ -754,8 +778,18 @@ class _ProgressReporter:
         if _progress_key(record) != self._last_key or stalled:
             self.publish(record)
 
-    def outcome(self, returncode):
+    def outcome(self, returncode, verify=None):
+        if self.force_install_dir_warning:
+            return False, (
+                "steamcmd ignored +force_install_dir because it came after "
+                "+login (steamcmd said: Please use force_install_dir before "
+                "logon!)"
+            )
         if self.confirmed:
+            if verify is not None:
+                ok, error = verify(self.confirmed_marker)
+                if not ok:
+                    return False, error
             return True, None
         if self.disk_code is not None:
             return False, (
@@ -782,7 +816,7 @@ def _pump_update(
         time.sleep(poll_interval)
 
 
-def _run_update_process(
+def _run_update_process(  # noqa: PLR0913 - internal run plumbing
     command,
     transcript,
     staged_path,
@@ -791,6 +825,7 @@ def _run_update_process(
     on_process,
     poll_interval,
     heartbeat,
+    verify=None,
 ):
     """Run the child and report until it exits; returns ``(ok, error)``."""
     try:
@@ -816,7 +851,56 @@ def _run_update_process(
                 process.kill()
             process.wait()
         reader.close()
-    return reporter.outcome(returncode)
+    return reporter.outcome(returncode, verify)
+
+
+def _verify_update_manifest(install_dir, marker, *, before_build, expected_build):
+    """Whether the target install's manifest supports steamcmd's success line.
+
+    Returns ``(ok, error)``. A missing or unreadable manifest is never guessed
+    to be up to date: it is a failure with the reason. ``already up to date.``
+    is only accepted when the newest build was known and the install's newest
+    manifest reports at least that build. ``fully installed.`` is accepted when
+    the install's newest manifest is readable and neither behind the expected
+    build nor behind the build that was present before the run.
+    """
+    after_build = _read_install_dir_build(install_dir)
+    if marker == "up_to_date":
+        if expected_build is None:
+            return False, (
+                "steamcmd reported the app already up to date, but the newest "
+                "build is unknown so that cannot be confirmed"
+            )
+        if after_build is None:
+            return False, (
+                "steamcmd reported the app already up to date, but the install "
+                "manifest is unreadable"
+            )
+        if after_build < expected_build:
+            return False, (
+                "steamcmd reported the app already up to date, but the install "
+                f"manifest reports build {after_build}, not the expected build "
+                f"{expected_build}"
+            )
+        return True, None
+
+    if after_build is None:
+        return False, (
+            "steamcmd reported the app fully installed, but the install "
+            "manifest is unreadable"
+        )
+    if expected_build is not None and after_build < expected_build:
+        return False, (
+            "steamcmd reported the app fully installed, but the install "
+            f"manifest reports build {after_build}, not the expected build "
+            f"{expected_build}"
+        )
+    if before_build is not None and after_build < before_build:
+        return False, (
+            "steamcmd reported the app fully installed, but the install "
+            f"manifest regressed from build {before_build} to {after_build}"
+        )
+    return True, None
 
 
 def run_server_update(  # noqa: PLR0913 - the run's public knobs
@@ -829,13 +913,14 @@ def run_server_update(  # noqa: PLR0913 - the run's public knobs
     launcher=None,
     download_total=None,
     known_full_total=None,
+    expected_build=None,
     poll_interval=STAGED_POLL_INTERVAL_SECONDS,
     heartbeat=PROGRESS_HEARTBEAT_SECONDS,
 ):
     """Download (and optionally verify) the current PalServer build.
 
     Runs ``steamcmd @ShutdownOnFailedCommand 1 @NoPromptForPassword 1
-    +login anonymous +force_install_dir <dir> +app_update <appid> [validate]
+    +force_install_dir <dir> +login anonymous +app_update <appid> [validate]
     +quit`` and reports progress from two sources, feeding every record to
     *progress*:
 
@@ -843,6 +928,10 @@ def run_server_update(  # noqa: PLR0913 - the run's public knobs
       measured every *poll_interval* on this same thread — the source that
       works against a real steamcmd, which holds its console lines until exit;
     * steamcmd's own output, which a flushing build may emit as it goes.
+
+    ``+force_install_dir`` precedes ``+login`` on purpose: steamcmd ignores a
+    force_install_dir given after logon and reports success for its own
+    default library instead.
 
     Console records win for the pass they arrive in; otherwise the staged
     folder is sampled, and consecutive duplicate records are dropped (a still
@@ -854,11 +943,13 @@ def run_server_update(  # noqa: PLR0913 - the run's public knobs
     success line finishes an update.
 
     SteamCMD's exit codes are historically unreliable, so a run counts as an
-    update only when the output confirms it, whatever the process exited with;
-    everything else is a failure with a reason, including a full install
-    volume named from steamcmd's own codes. *launcher* overrides the command
-    prefix (the test stand-in runs under ``sys.executable``). Returns ``(ok,
-    error)``: a failure is always reported, never raised.
+    update only when the output confirms it and the target install's manifest
+    supports that confirmation (see ``_verify_update_manifest``); a run that
+    prints the force_install_dir warning is a failure even if it also prints a
+    success line. *expected_build* is the newest build the check knows, used
+    to cross-check the manifest. *launcher* overrides the command prefix (the
+    test stand-in runs under ``sys.executable``). Returns ``(ok, error)``: a
+    failure is always reported, never raised.
     """
     executable = shutil.which(steamcmd_path) or steamcmd_path
     if not executable or not os.path.isfile(executable):
@@ -870,10 +961,10 @@ def run_server_update(  # noqa: PLR0913 - the run's public knobs
         "1",
         "@NoPromptForPassword",
         "1",
-        "+login",
-        "anonymous",
         "+force_install_dir",
         install_dir,
+        "+login",
+        "anonymous",
         "+app_update",
         STEAM_APP_ID,
     ]
@@ -895,6 +986,16 @@ def run_server_update(  # noqa: PLR0913 - the run's public knobs
     else:
         logger.info("PalServer update: measuring the download against %s bytes", total)
 
+    before_build = _read_install_dir_build(install_dir)
+
+    def verify(marker):
+        return _verify_update_manifest(
+            install_dir,
+            marker,
+            before_build=before_build,
+            expected_build=expected_build,
+        )
+
     try:
         # Kept open for the child's lifetime, then removed by name below.
         transcript = tempfile.NamedTemporaryFile(  # noqa: SIM115
@@ -913,6 +1014,7 @@ def run_server_update(  # noqa: PLR0913 - the run's public knobs
                 on_process,
                 poll_interval,
                 heartbeat,
+                verify=verify,
             )
     finally:
         with contextlib.suppress(OSError):

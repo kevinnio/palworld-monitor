@@ -382,6 +382,7 @@ class Supervisor:
             steamcmd_path=update_settings.steamcmdPath,
             validate=self._update_last_failed,
             known_full_total=self._server_update_status.download_bytes,
+            expected_build=self._server_update_status.latest_build,
         )
 
     def _pending_update_requests(self) -> list:

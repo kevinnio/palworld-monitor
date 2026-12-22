@@ -632,6 +632,7 @@ class LifecycleRuntime:
                 progress=report,
                 on_process=register,
                 known_full_total=request.known_full_total,
+                expected_build=request.expected_build,
             )
         except Exception:
             logging.exception("Server update failed")

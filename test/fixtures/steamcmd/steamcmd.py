@@ -24,6 +24,18 @@ Markers read from the working directory:
                       print a 100 % progress line, then fail: the monitor
                       must never publish that 100 %
 ``silent-update``     exit 0 without printing anything
+``wrong-order-update``
+                      print steamcmd's force_install_dir warning and then
+                      ``already up to date.``, as when the dir came after login
+``up-to-date-update``
+                      print ``already up to date.`` without touching the
+                      manifest — steamcmd had nothing to commit
+``no-manifest-update``
+                      print ``fully installed.`` without writing a manifest
+
+A successful update writes the nested manifest steamcmd owns,
+``<install>/steamapps/appmanifest_2394010.acf``, with the newest fixture build
+(12004871), unless the marker says otherwise.
 """
 
 import sys
@@ -31,6 +43,7 @@ import time
 from pathlib import Path
 
 APP_ID = "2394010"
+LATEST_BUILD = "12004871"
 
 
 def _install_dir():
@@ -52,6 +65,18 @@ def _stage(folder, chunks):
         time.sleep(0.08)
 
 
+def _write_manifest(folder, buildid=LATEST_BUILD):
+    """Write the nested appmanifest steamcmd commits under the install."""
+    if folder is None:
+        return
+    steamapps = folder / "steamapps"
+    steamapps.mkdir(parents=True, exist_ok=True)
+    (steamapps / f"appmanifest_{APP_ID}.acf").write_text(
+        f'"AppState"\n{{\n\t"appid"\t\t"{APP_ID}"\n\t"buildid"\t\t"{buildid}"\n}}\n',
+        encoding="utf-8",
+    )
+
+
 def _wait_for_release(timeout=30):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -60,7 +85,7 @@ def _wait_for_release(timeout=30):
         time.sleep(0.05)
 
 
-def main():
+def main():  # noqa: PLR0911 - one branch per stand-in marker
     argv_path = Path("argv")
     with argv_path.open("a", encoding="utf-8") as log:
         log.write("\n".join(sys.argv[1:]) + "\n---\n")
@@ -82,6 +107,19 @@ def main():
     if Path("silent-update").exists():
         return 0
 
+    if Path("wrong-order-update").exists():
+        print("Please use force_install_dir before logon!")
+        print("Success! App '2394010' already up to date.")
+        return 0
+
+    if Path("up-to-date-update").exists():
+        print("Success! App '2394010' already up to date.")
+        return 0
+
+    if Path("no-manifest-update").exists():
+        print("Success! App '2394010' fully installed.")
+        return 0
+
     if Path("fail-disk-update").exists():
         print("Update state (0x202) writing manifest: Disk is write protected")
         sys.stdout.flush()
@@ -94,6 +132,7 @@ def main():
         for _ in range(3):
             print(line)
             sys.stdout.flush()
+        _write_manifest(_install_dir())
         print("Success! App '2394010' fully installed.")
         return 0
 
@@ -111,6 +150,7 @@ def main():
         _stage(_install_dir(), [100_000])
         _wait_for_release()
         _stage(_install_dir(), [100_000])
+        _write_manifest(_install_dir())
         print("Success! App '2394010' fully installed.")
         return 0
 
@@ -118,6 +158,7 @@ def main():
         # Three chunks, no console progress: the staged folder is the only
         # source the monitor has.
         _stage(_install_dir(), [100_000, 100_000, 100_000])
+        _write_manifest(_install_dir())
         print("Success! App '2394010' fully installed.")
         return 0
 
@@ -125,6 +166,7 @@ def main():
         print("Progress: 12.3% ( 100 MB / 1000 MB )")
         sys.stdout.flush()
         _wait_for_release()
+        _write_manifest(_install_dir())
         print("Success! App '2394010' fully installed.")
         return 0
 
@@ -136,6 +178,7 @@ def main():
         return 1
     print("Progress: 50.0% ( 500 MB / 1000 MB )")
     sys.stdout.flush()
+    _write_manifest(_install_dir())
     print("Success! App '2394010' fully installed.")
     return 0
 
