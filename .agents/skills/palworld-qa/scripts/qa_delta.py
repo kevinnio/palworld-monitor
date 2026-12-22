@@ -39,7 +39,7 @@ AREAS = (
     (
         "web-ui",
         ("src/web_server.py", "src/auth.py", "src/templates/", "src/static/"),
-        "H1–H10, E7–E9, E13, E25–E29, E31–E33, E47, E48, E52–E55, E58, E59",
+        "H1–H10, E7–E9, E13, E25–E29, E31–E33, E47, E48, E52–E55, E58–E60",
     ),
     (
         "players-bans",
