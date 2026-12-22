@@ -14,6 +14,10 @@ Explore the codebase before making changes. Uses `uv` for dependencies and comma
 - `uv run poe format` — ruff format
 - `uv run poe build-exe` — build a Windows exe into `dist/`
 
+## Release Maintenance
+
+- **Update the landing page (`docs/`) on every release**: Whenever cutting a new release (version bump in `pyproject.toml` / `v*` git tag), update `docs/index.html` (version badges/labels, release download references, new/changed feature highlights, and refreshed screenshots in `docs/assets/` if the dashboard UI changed) and re-run `uv run python tools/verify_landing_page.py` and `uv run poe test` before tagging.
+
 ## Guiding Principles
 
 - **Single ownership & unidirectional flow**: Give each stateful concern one clear owner. The lifecycle supervisor is the sole writer of lifecycle, roster, and auto-stop state; the banlist manager is the sole owner of `banlist.txt`; process backends are passive (no threads or event publishing). Consumers (web dashboard, auto-start) react to committed snapshots/events and request work through the controller — they never mutate lifecycle state or write state files directly.
@@ -36,6 +40,8 @@ Explore the codebase before making changes. Uses `uv` for dependencies and comma
 - `src/player_manager.py`, `src/banlist_manager.py` — player roster persistence and ban state/file ownership.
 - `src/auto_start.py`, `src/server_update.py`, `src/update_check.py` — UDP connect auto-start, SteamCMD PalServer updates, and monitor release checks.
 - `src/web_server.py`, `src/auth.py`, `src/templates/`, `src/static/` — Flask dashboard, SSE streaming, auth, and rate limiting.
+- `docs/` — public branding landing page (static HTML/CSS/JS and copied visual assets under `docs/assets/`).
+- `tools/` — standalone developer verification helpers (e.g., `tools/verify_landing_page.py`).
 
 ## Testing
 
