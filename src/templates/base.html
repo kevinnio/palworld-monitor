@@ -34,7 +34,7 @@
     <title>{{ app_name }}</title>
     <link rel="icon" href="{{ url_for('static', filename='cattiva-icon.png') }}" type="image/png" sizes="192x192">
     <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
-    <script src="{{ url_for('static', filename='script.js') }}" defer></script>
+    <script type="module" src="{{ url_for('static', filename='js/main.js') }}"></script>
     {% block head %}{% endblock %}
 </head>
 <body>

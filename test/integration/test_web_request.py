@@ -11,6 +11,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 import logging
 import re
+import shutil
+import subprocess
 import threading
 import time
 
@@ -419,6 +421,77 @@ class TestIndexPageRendering:
         )
         assert match is not None
         return match.group(0)
+
+
+class TestScriptModules:
+    """The dashboard loads its browser code as ES modules from static/js/."""
+
+    js_dir = Path(__file__).resolve().parents[2] / "src" / "static" / "js"
+    import_pattern = re.compile(r"""\bfrom\s+['"](\./[^'"]+)['"]""")
+
+    @pytest.mark.parametrize("path", ["/", "/login"])
+    def test_pages_load_the_module_entry(self, auth_client, path):
+        html = auth_client.get(path).get_data(as_text=True)
+
+        assert '<script type="module" src="/static/js/main.js"></script>' in html
+        assert "script.js" not in html
+
+    def test_module_graph_resolves_and_has_no_cycles(self):
+        graph = {}
+
+        def walk(path):
+            if path.name in graph:
+                return
+            targets = []
+            for spec in self.import_pattern.findall(path.read_text(encoding="utf-8")):
+                target = (path.parent / spec).resolve()
+                assert target.parent == path.parent.resolve(), (
+                    f"{path.name} imports outside its folder: {spec}"
+                )
+                assert target.is_file(), f"{path.name} imports missing module {spec}"
+                targets.append(target)
+            graph[path.name] = [target.name for target in targets]
+            for target in targets:
+                walk(target)
+
+        walk(self.js_dir / "main.js")
+        assert set(graph) == {path.name for path in self.js_dir.glob("*.js")}
+
+        visiting, visited = set(), set()
+
+        def visit(name, stack):
+            assert name not in visiting, (
+                f"circular import: {' -> '.join(stack + [name])}"
+            )
+            if name in visited:
+                return
+            visiting.add(name)
+            for target in graph[name]:
+                visit(target, stack + [name])
+            visiting.remove(name)
+            visited.add(name)
+
+        visit("main.js", [])
+
+    def test_static_serves_every_module(self, auth_client):
+        modules = sorted(self.js_dir.glob("*.js"))
+        assert modules
+
+        for path in modules:
+            response = auth_client.get(f"/static/js/{path.name}")
+
+            assert response.status_code == 200, path.name
+            assert "javascript" in response.content_type, path.name
+            assert response.data == path.read_bytes(), path.name
+
+    @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+    def test_modules_parse_as_javascript(self):
+        node = shutil.which("node")
+        for path in sorted(self.js_dir.glob("*.js")):
+            result = subprocess.run(
+                [node, "--check", str(path)], capture_output=True, text=True
+            )
+            assert result.returncode == 0, f"{path.name}: {result.stderr.strip()}"
 
 
 class TestSnapshotFreshnessOnRequests:
