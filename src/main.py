@@ -276,6 +276,17 @@ def wire_release_check(palworld_controller, settings, web_server=None):
     return release_check
 
 
+def _can_bind_auto_start(process_manager) -> bool:
+    """Only bind when a scan confirms that no PalServer owns the game port."""
+    try:
+        return process_manager.find_process_identity("PalServer") is None
+    except Exception as exc:
+        logging.warning(
+            "Process discovery failed; auto-start remains disarmed: %s", exc
+        )
+        return False
+
+
 def run_app(
     palworld_controller: PalWorldController,
     process_manager,
@@ -302,7 +313,7 @@ def run_app(
         palworld_controller.set_auto_start_manager(auto_start_manager)
         # The supervisor reports STOPPED until its first scan; never bind the
         # game port while an undiscovered server may already hold it.
-        if process_manager.find_process_identity("PalServer") is None:
+        if _can_bind_auto_start(process_manager):
             auto_start_manager.listen_palworld_access()
 
     web_server = None

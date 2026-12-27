@@ -67,16 +67,19 @@ class FakeProcessManager:
     def tracked_identity(self):
         return self.identity
 
-    def set_known_identity(self, identity):
+    def set_known_identity(self, identity, *, persist=True):
         self.identity = identity
 
-    def clear_identity(self, expected):
+    def clear_identity(self, expected, *, persist=True):
         if self.identity is None or expected is None:
             return False
         if not self.identity.matches(expected):
             return False
         self.identity = None
         return True
+
+    def persist_identity(self, identity):
+        pass
 
     def identity_is_running(self, identity):
         return identity is not None and identity.pid in self.alive

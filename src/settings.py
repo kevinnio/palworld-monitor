@@ -38,6 +38,8 @@ from dataclasses import dataclass
 
 import yaml
 
+from src import atomic_write
+
 PALWORLD_EXE_ARGUMENTS = (
     "-useperfthreads -NoAsyncLoadingThread -UseMultithreadForDS "
     "-NumberOfWorkerThreadsServer=16 -restapi"
@@ -683,8 +685,7 @@ class Settings:
 
         self.security.sessionSecretKey = secrets.token_hex(32)
         try:
-            with open(key_file, "w") as f:
-                f.write(self.security.sessionSecretKey)
+            atomic_write.replace_text(key_file, [self.security.sessionSecretKey])
             logging.info(
                 "Auto-generated security.sessionSecretKey and saved to session_secret.key"
             )
@@ -731,8 +732,8 @@ class Settings:
         for legacy, current in superseded:
             logging.warning(f"superseded: {legacy} (the value at {current} is used)")
         try:
-            with open(file_path, "w", encoding="utf-8") as file:
-                yaml.safe_dump(data, file, sort_keys=False, default_flow_style=False)
+            content = yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
+            atomic_write.replace_text(file_path, [content])
         except OSError as exc:
             logging.warning(
                 f"Could not rewrite {file_path} in the current format: {exc}"
@@ -746,13 +747,15 @@ class Settings:
                 if file_data is None:
                     file_data = {}
 
-                file_data = self._upgrade_legacy_layout(file_data, file_path)
-                applied, ignored = _read_settings_file(file_data)
+            # Close the input before replacing it; Windows cannot rename over
+            # a file that is still open in another handle.
+            file_data = self._upgrade_legacy_layout(file_data, file_path)
+            applied, ignored = _read_settings_file(file_data)
 
-                for path, value in applied.items():
-                    section, leaf = _split_path(path)
-                    setattr(getattr(self, section), leaf, value)
-                _report_ignored_keys(ignored)
+            for path, value in applied.items():
+                section, leaf = _split_path(path)
+                setattr(getattr(self, section), leaf, value)
+            _report_ignored_keys(ignored)
         except FileNotFoundError:
             logging.warning(f"Settings file not found: {file_path}")
         except yaml.YAMLError as e:

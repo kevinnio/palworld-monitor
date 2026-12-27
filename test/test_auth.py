@@ -2,6 +2,8 @@
 Tests for the auth module.
 """
 
+import threading
+
 from src.auth import LoginAttemptTracker, RateLimiter
 
 
@@ -30,6 +32,25 @@ class TestLoginAttemptTracker:
 
         tracker.record_failed_attempt("192.168.1.1")
         assert tracker.get_remaining_attempts("192.168.1.1") == 0
+        assert tracker.is_locked_out("192.168.1.1") is True
+
+    def test_concurrent_failures_are_not_lost(self):
+        tracker = LoginAttemptTracker(max_attempts=100, lockout_duration=300)
+        barrier = threading.Barrier(20)
+
+        def fail_five_times():
+            barrier.wait()
+            for _ in range(5):
+                tracker.record_failed_attempt("192.168.1.1")
+
+        threads = [threading.Thread(target=fail_five_times) for _ in range(20)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=5)
+            assert not thread.is_alive()
+
+        assert tracker._failures["192.168.1.1"][0] == 100
         assert tracker.is_locked_out("192.168.1.1") is True
 
     def test_record_successful_login_clears_attempts_and_lockout(self):

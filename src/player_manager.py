@@ -106,10 +106,10 @@ class PlayerManager:
             "level": player_info[3] if len(player_info) > 3 else "Unknown",
         }
 
-    def _mark_offline(self, steam_id: str, player_data: dict):
-        if player_data.get("currently_online"):
-            self.bus.publish(Event.PLAYER_LEFT, {"steam_id": steam_id})
+    def _mark_offline(self, steam_id: str, player_data: dict) -> bool:
+        was_online = bool(player_data.get("currently_online"))
         player_data["currently_online"] = False
+        return was_online
 
     def update_players_from_server(
         self, current_players: List[List[str]]
@@ -126,6 +126,7 @@ class PlayerManager:
 
         current_time = time.time()
         current_player_steam_ids = set()
+        events = []
 
         with self._lock:
             # Update current online players
@@ -136,9 +137,11 @@ class PlayerManager:
                     current_player_steam_ids.add(steam_id)
                     # Update or add player as online
                     if steam_id not in self.players:
-                        self.bus.publish(
-                            Event.PLAYER_JOINED,
-                            {"steam_id": steam_id, **extracted_info},
+                        events.append(
+                            (
+                                Event.PLAYER_JOINED,
+                                {"steam_id": steam_id, **extracted_info},
+                            )
                         )
                     self.players[steam_id] = {
                         **extracted_info,
@@ -148,10 +151,16 @@ class PlayerManager:
 
             # Mark players as offline if they're not in current list
             for steam_id, player_data in self.players.items():
-                if steam_id not in current_player_steam_ids:
-                    self._mark_offline(steam_id, player_data)
+                if steam_id not in current_player_steam_ids and self._mark_offline(
+                    steam_id, player_data
+                ):
+                    events.append((Event.PLAYER_LEFT, {"steam_id": steam_id}))
 
-            return self._roster_snapshot_locked()
+            snapshot = self._roster_snapshot_locked()
+
+        for event, payload in events:
+            self.bus.publish(event, payload)
+        return snapshot
 
     def mark_all_offline(self) -> Dict[str, Any]:
         """Release tracked players when the server goes down.
@@ -165,10 +174,15 @@ class PlayerManager:
                 self.players = {}
             return {}
 
+        events = []
         with self._lock:
             for steam_id, player_data in self.players.items():
-                self._mark_offline(steam_id, player_data)
-            return self._roster_snapshot_locked()
+                if self._mark_offline(steam_id, player_data):
+                    events.append((Event.PLAYER_LEFT, {"steam_id": steam_id}))
+            snapshot = self._roster_snapshot_locked()
+        for event, payload in events:
+            self.bus.publish(event, payload)
+        return snapshot
 
     def get_all_players(self) -> List[Dict[str, Any]]:
         """Get all players (online and offline) with their status."""

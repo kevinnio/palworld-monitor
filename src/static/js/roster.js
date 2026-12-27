@@ -11,8 +11,13 @@ let offlineExpanded = false;
 let lastRosterSignature = null;
 
 function buildRosterList(data) {
-    const banned = new Set(data.banned_players || []);
-    const players = (data.players || []).map(player => ({ ...player, banned: banned.has(player.steam_id) }));
+    const banlistAvailable = data.banlistAvailable !== false && data.banned_players != null;
+    const banned = new Set(banlistAvailable ? data.banned_players : []);
+    const players = (data.players || []).map(player => ({
+        ...player,
+        banned: banlistAvailable && banned.has(player.steam_id),
+        banStatusUnknown: !banlistAvailable,
+    }));
     const known = new Set(players.map(player => player.steam_id));
     for (const id of banned) {
         if (!known.has(id)) {
@@ -86,12 +91,13 @@ function populatePlayerIdentity(cell, player, focused) {
 function appendPlayerRow(tbody, player, focused) {
     const row = tbody.insertRow();
     const status = player.banned ? 'Banned' : player.currently_online ? 'Online' : 'Offline';
+    const statusLabel = player.banStatusUnknown ? `${status} (ban unknown)` : status;
     const state = status.toLowerCase();
     row.className = `player-row ${state}`;
     row.setAttribute('role', 'row');
     row.innerHTML = `<td class="player-name" role="cell"><div class="player-identity"><span class="player-avatar" aria-hidden="true"></span><div class="player-meta"><span class="player-name-line"><span class="player-display-name"></span></span><span class="player-id-row"></span></div></div></td>
         <td class="player-level" role="cell"></td>
-        <td class="player-status" role="cell"><span class="status-pill status-${state}">${status}</span></td>
+        <td class="player-status" role="cell"><span class="status-pill status-${state}">${statusLabel}</span></td>
         <td class="player-actions" role="cell"><div></div></td>`;
 
     const [identity, level, statusCell, actions] = row.cells;
@@ -106,7 +112,9 @@ function appendPlayerRow(tbody, player, focused) {
         statusCell.append(seen);
     }
 
-    const allowed = player.banned ? ['Unban'] : player.currently_online ? ['Kick', 'Ban'] : ['Ban'];
+    const allowed = player.banStatusUnknown
+        ? (player.currently_online ? ['Kick'] : [])
+        : player.banned ? ['Unban'] : player.currently_online ? ['Kick', 'Ban'] : ['Ban'];
     for (const action of allowed) {
         const button = playerActionButton(action, player);
         actions.firstElementChild.append(button);
@@ -171,7 +179,7 @@ function rosterSignature(view) {
         view.emptyText,
         view.rows.map(entry => entry.type === 'summary'
             ? ['summary', entry.count, entry.expanded, entry.interactive]
-            : ['player', entry.player.steam_id, entry.player.name, entry.player.level, playerState(entry.player), entry.player.last_online || 0]),
+            : ['player', entry.player.steam_id, entry.player.name, entry.player.level, playerState(entry.player), entry.player.banStatusUnknown || false, entry.player.last_online || 0]),
     ]);
 }
 
@@ -265,10 +273,21 @@ export function updatePlayerInfoUI(data) {
         : playerData === 'ok' && Number.isInteger(data.playerCount)
             ? `${data.playerCount} online`
             : '— online';
-    byId('playerDataStatus').textContent = playerData === 'unavailable'
-        ? 'Player data unavailable - showing last known roster'
-        : 'Player data not available yet';
-    setVisible('playerDataStatus', !stopped && playerData !== 'ok');
+    const statusMessages = [];
+    if (!stopped && playerData !== 'ok') {
+        statusMessages.push(playerData === 'unavailable'
+            ? 'Player data unavailable - showing last known roster'
+            : 'Player data not available yet');
+    }
+    if (data.banlistAvailable === false || data.banned_players == null) {
+        statusMessages.push('Ban list unavailable - ban status unknown');
+    }
+    byId('playerDataStatus').textContent = statusMessages.join('; ');
+    setVisible('playerDataStatus', statusMessages.length > 0);
+
+    const banlistAvailable = data.banlistAvailable !== false && data.banned_players != null;
+    const bannedFilter = document.querySelector('[data-filter="banned"]');
+    if (bannedFilter) bannedFilter.disabled = !banlistAvailable;
 
     const allPlayers = buildRosterList(data);
     setVisible('rosterToolbar', allPlayers.length > 0);

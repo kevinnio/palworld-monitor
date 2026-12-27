@@ -171,6 +171,15 @@ class TestAutoStartFlag:
         assert len(RecordingAutoStart.instances) == 1
         assert RecordingAutoStart.instances[0].port_opens == 0
 
+    def test_enabled_does_not_bind_when_discovery_fails(self, startup, settings):
+        settings.autoStart.enabled = True
+        startup.manager.find_process_identity.side_effect = OSError("scan denied")
+
+        main_module.main()
+
+        assert len(RecordingAutoStart.instances) == 1
+        assert RecordingAutoStart.instances[0].port_opens == 0
+
 
 class TestWebFlag:
     def test_disabled_starts_no_web_server_and_keeps_monitoring(

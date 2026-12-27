@@ -164,8 +164,8 @@ class RestClient:
 
         PalServer's REST API has no endpoint that lists bans
         (https://docs.palworldgame.com/category/rest-api): the server's ban set
-        is only observable through its own `banlist.txt`, which is why the
-        monitor's ban owner keeps that file. Returning None keeps this module's
+        is only observable through its own `banlist.txt`, which the monitor
+        reads but never replaces. Returning None keeps this module's
         rule that an unreadable answer is never an empty roster, so a caller
         cannot rewrite the banlist from a list the server never gave it.
         """

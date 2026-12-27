@@ -16,6 +16,7 @@ def make_snapshot(**overrides):
         "playerCount": 0,
         "players": [],
         "banned_players": [],
+        "banlistAvailable": True,
     }
     snapshot.update(overrides)
     return snapshot

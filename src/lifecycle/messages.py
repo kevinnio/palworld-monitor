@@ -33,11 +33,12 @@ class ProcessIdentity:
 
 @dataclass(frozen=True)
 class ProcessSnapshot:
-    """One I/O observation of the tracked and any discovered PalServer process."""
+    """One I/O observation, with ``error`` when the scan is unknown."""
 
     tracked: Optional[ProcessIdentity]
     tracked_running: bool
     found: Optional[ProcessIdentity]
+    error: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -115,6 +116,13 @@ class ProcessScanResult:
 
     generation: int
     snapshot: ProcessSnapshot
+
+
+@dataclass(frozen=True)
+class PidFileRequest:
+    """Persist an adopted identity, or remove the file when ``identity`` is None."""
+
+    identity: Optional[ProcessIdentity]
 
 
 @dataclass(frozen=True)

@@ -54,12 +54,12 @@ real PalServer or unrelated service on those ports. Setup steps and test details
 - See the running PalServer version and uptime. Monitor version shows the
   monitor's release tag, or its short commit hash for an untagged build.
 - Start or stop the server manually.
-- Kick, ban or unban players, including bans already stored by PalServer.
-- Synchronize the server's `banlist.txt` with what the server bans (**Sync
-  bans**), when the configured server client can report its ban list. PalServer's
-  REST API does not report its own ban list, so with the shipped client the
-  button is not shown; the dashboard says when a change follows the server's
-  answer without being confirmed against that list.
+- Kick, ban or unban players through PalServer's REST API, including bans already
+  stored by PalServer. The dashboard reads the server-owned `banlist.txt`; the
+  monitor never replaces it.
+- When a configured client can report the server's ban list, **Sync bans** applies
+  the differences through per-player REST calls. PalServer's shipped REST API does
+  not report its own ban list, so the button is not shown with that client.
 - Switch between System, Dark, and Light modes and eight Pal-inspired themes
   (Cattiva, Sekhmet, Solenne, Chillet, Dupin, Eidrolon, Zoe, and Lamball) from
   the header Appearance menu.
@@ -114,12 +114,12 @@ keeps reading it and prints where to move it.
 | `web.enabled` | `--no-web` | Disable the web admin UI |
 | `web.port` | `--web-port PORT` | Web admin UI port (default `8213`) |
 | `web.username` | `--web-username USER` | Web admin username (default `admin`) |
-| `web.controlServer` | — | Enable server start/stop controls in the web UI |
+| `web.controlServer` | — | Enable server start/stop controls in the web UI and action endpoint |
 | `web.showServerIP` | — | Show the server IP address in the web UI |
 | `autoStart.enabled` | `--no-auto-start` | Disable auto-start when a player connects |
 | `autoStop.enabled` | `--no-auto-stop` | Disable auto-stop when the server is empty |
 | `autoStop.stopDelay` | `--auto-stop-delay SEC` | Seconds of an empty server before auto-stop (built-in default `600`; first-run setup writes the same `600`) |
-| `playerTracking.enabled` | — | Track online/offline players. Important: for banning to work properly, `Pal/Saved/SaveGames/banlist.txt` must be writable by the account running the monitor |
+| `playerTracking.enabled` | — | Track online/offline players. The dashboard needs read access to `Pal/Saved/SaveGames/banlist.txt` for ban status; ban mutations require the PalServer REST API |
 | `updateCheck.enabled` | `--no-update-check` | Check GitHub for a newer monitor release at startup and daily, and show a notice in the dashboard |
 | `updateCheck.checkInterval` | — | Seconds between monitor release checks (default `86400`; minimum `60`) |
 | `serverUpdate.enabled` | `--no-server-update` | Disable the PalServer build check and the update controls |

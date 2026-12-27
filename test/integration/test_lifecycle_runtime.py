@@ -14,6 +14,7 @@ from src.events import EventBus
 from src.lifecycle.messages import (
     LifecycleState,
     ProcessIdentity,
+    ProcessScanRequest,
     RosterPersistRequest,
     StartCommand,
     StopCommand,
@@ -399,6 +400,22 @@ class TestLifecycleRuntime:
         assert runtime.submit_command(StopCommand()) is True
         wait_until(lambda: supervisor.state == LifecycleState.STOPPED)
 
+    def test_process_scan_errors_are_forwarded_as_unknown(
+        self, runtime_env, monkeypatch
+    ):
+        runtime, _supervisor, _client, pm, _bus = runtime_env
+
+        def fail_scan():
+            raise OSError("scan denied")
+
+        monkeypatch.setattr(pm, "observe", fail_scan)
+        runtime._run_process_scan(ProcessScanRequest(7))
+
+        result = runtime._observations.get_nowait()
+        assert result.generation == 7
+        assert result.snapshot.error == "scan denied"
+        assert result.snapshot.found is None
+
     def test_close_waits_for_an_in_flight_process_command(
         self, runtime_env, monkeypatch
     ):
@@ -478,8 +495,10 @@ class TestLifecycleRuntime:
         finally:
             release.set()
 
-    def test_close_flushes_a_pending_roster_write(self, runtime_env, monkeypatch):
-        """A committed roster reaches the file even when the worker is stuck."""
+    def test_close_drains_pending_roster_writes_in_order(
+        self, runtime_env, monkeypatch
+    ):
+        """A late older write cannot overwrite the newest committed roster."""
         runtime, supervisor, client, pm, _bus = runtime_env
         players = supervisor.player_manager
         real_write = players.write_player_data
@@ -499,8 +518,7 @@ class TestLifecycleRuntime:
         pm.found = identity
         pm.alive.add(identity.pid)
         runtime.start()
-        # A stuck write must not make close() wait the full process-join budget.
-        runtime.process_worker_join_timeout = 2.0
+        runtime.process_worker_join_timeout = 0.2
         try:
             wait_until(lambda: supervisor.state == LifecycleState.RUNNING)
             assert entered.wait(2)
@@ -511,12 +529,21 @@ class TestLifecycleRuntime:
 
             closer = threading.Thread(target=runtime.close, daemon=True)
             closer.start()
-            closer.join(10)
+            closer.join(5)
             assert not closer.is_alive(), "close() did not return"
 
-            # Read the file while the worker is still stuck in the first write:
-            # the flush ran from close(), so the newest committed roster is on
-            # disk. Releasing below lets that worker finish its older write.
+            # The old worker is still blocked. Let it finish; it must then drain
+            # the newer queued write rather than a concurrent close-time flush.
+            release.set()
+            wait_until(
+                lambda: (
+                    (
+                        {thread.name for thread in threading.enumerate()}
+                        & CONTROLLER_THREAD_NAMES
+                    )
+                    == set()
+                )
+            )
             with open(players.data_file, encoding="utf-8") as handle:
                 saved = json.load(handle)
             assert saved["players"]["111"]["name"] == "Astra"

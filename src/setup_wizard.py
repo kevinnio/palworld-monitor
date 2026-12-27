@@ -7,6 +7,7 @@ import socket
 
 import yaml
 
+from src import atomic_write
 from src.settings import SECTION_CLASSES
 
 
@@ -257,8 +258,10 @@ def interactive_setup(settings_path, detected_exe, use_lgsm=False):
 
     config = _default_config(exe, admin_pass, web_pass, use_lgsm)
 
-    with open(settings_path, "w") as f:
-        yaml.dump(config, f, default_flow_style=False, allow_unicode=True)
+    content = yaml.safe_dump(
+        config, default_flow_style=False, allow_unicode=True, sort_keys=False
+    )
+    atomic_write.replace_text(settings_path, [content])
 
     print(f"\n  Configuration saved to {settings_path}")
     print()

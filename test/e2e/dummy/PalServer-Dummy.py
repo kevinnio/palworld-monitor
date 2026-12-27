@@ -34,6 +34,29 @@ _PLAYERS_TEMPLATE = [
 ]
 _players = list(_PLAYERS_TEMPLATE[:_player_count])
 _lock = threading.Lock()
+_BANLIST_PATH = os.environ.get("DUMMY_BANLIST", "banlist.txt")
+
+
+def _update_banlist(userid, banned):
+    """Mirror PalServer's own persistent banlist mutation."""
+    if not userid:
+        return
+    with _lock:
+        try:
+            with open(_BANLIST_PATH, "r", encoding="utf-8") as handle:
+                lines = handle.readlines()
+        except FileNotFoundError:
+            lines = []
+        ids = [line.split(",", 1)[0].strip() for line in lines if line.strip()]
+        if banned:
+            if userid not in ids:
+                if lines and not lines[-1].endswith("\n"):
+                    lines[-1] += "\n"
+                lines.append(f"{userid}\n")
+        else:
+            lines = [line for line in lines if line.split(",", 1)[0].strip() != userid]
+        with open(_BANLIST_PATH, "w", encoding="utf-8") as handle:
+            handle.writelines(lines)
 
 
 def _check_auth(headers):
@@ -151,8 +174,10 @@ class _Handler(BaseHTTPRequestHandler):
             if p:
                 with _lock:
                     _players.remove(p)
+            _update_banlist(userid, banned=True)
             self._respond(200)
         elif endpoint == "unban":
+            _update_banlist(userid, banned=False)
             self._respond(200)
         elif endpoint == "announce":
             self._respond(200, {})

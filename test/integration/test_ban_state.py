@@ -8,6 +8,7 @@ follows every accepted mutation, and a sync that cannot read the server's ban
 list reports that instead of rewriting the file.
 """
 
+import os
 import socket
 import subprocess
 import sys
@@ -35,7 +36,7 @@ BASE = "http://127.0.0.1:8212/v1/api"
 
 
 @pytest.fixture
-def dummy_process():
+def dummy_process(tmp_path):
     """Start a fresh dummy server for each test so mutations cannot leak."""
     with socket.socket() as listener:
         listener.settimeout(1)
@@ -53,6 +54,10 @@ def dummy_process():
         [sys.executable, DUMMY_SCRIPT],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        env={
+            **os.environ,
+            "DUMMY_BANLIST": str(tmp_path / "banlist.txt"),
+        },
     )
     process = psutil.Process(proc.pid)
     try:

@@ -74,6 +74,37 @@ class TestSuccessfulLoginFlow:
         assert b'id="serverName"' in dashboard.data
         assert b"Player roster" in dashboard.data
 
+    @pytest.mark.parametrize(
+        "target",
+        ["https://evil.example", "//evil.example", "/\\evil.example", "relative"],
+    )
+    def test_login_redirect_rejects_external_targets(self, client, settings, target):
+        response = client.post(
+            "/login",
+            query_string={"redirect": target},
+            data={
+                "username": settings.web.username,
+                "password": settings.web.password,
+            },
+            follow_redirects=False,
+        )
+
+        assert response.status_code == 302
+        assert response.headers["Location"] == "/"
+
+    def test_login_redirect_keeps_a_local_path(self, client, settings):
+        response = client.post(
+            "/login",
+            query_string={"redirect": "/players"},
+            data={
+                "username": settings.web.username,
+                "password": settings.web.password,
+            },
+            follow_redirects=False,
+        )
+
+        assert response.headers["Location"] == "/players"
+
 
 class TestFailedLoginFlow:
     """Test suite for failed login and lockout flow."""
@@ -583,6 +614,21 @@ class TestServerStartStopActions:
         assert body["data"]["state"] == "STOPPED"
         assert body["autoStop"]["stopDelay"] == round(settings.autoStop.stopDelay)
 
+    @pytest.mark.parametrize(
+        "action,method",
+        [("startServer", "start_server"), ("stopServer", "stop_server")],
+    )
+    def test_disabled_controls_do_not_reach_controller(
+        self, auth_client, web_app_factory, settings, action, method
+    ):
+        settings.web.controlServer = False
+
+        response = auth_client.post("/action", data={"action": action})
+
+        assert response.status_code == 200
+        assert response.get_json()["success"] is False
+        getattr(web_app_factory.palworld_controller, method).assert_not_called()
+
 
 class TestPlayerModerationActions:
     """Test suite for kick/ban/unban player actions."""
@@ -613,6 +659,19 @@ class TestPlayerModerationActions:
 
 
 class TestBanStateUpdates:
+    def test_unavailable_ban_list_is_not_an_empty_list(
+        self, auth_client, web_app_factory
+    ):
+        controller = web_app_factory.palworld_controller
+        snapshot = dict(controller.get_snapshot.return_value)
+        snapshot.update(banned_players=None, banlistAvailable=False)
+        controller.get_snapshot.return_value = snapshot
+
+        payload = auth_client.get("/banned").get_json()
+
+        assert payload["success"] is False
+        assert payload["banned_players"] is None
+
     @pytest.mark.parametrize("endpoint", ["/kick", "/ban", "/unban"])
     @pytest.mark.parametrize(
         "steam_id", ["", "steam_123,UID", "steam_123\nsteam_456", "steam_'123"]
@@ -639,9 +698,25 @@ class TestBanStateUpdates:
 
         server = web_app_factory
         controller = server.palworld_controller
-        manager = BanlistManager(server.bus, settings, str(tmp_path / "banlist.txt"))
-        controller.ban_player.side_effect = manager.add_ban
-        controller.unban_player.side_effect = manager.remove_ban
+        path = tmp_path / "banlist.txt"
+        path.write_text("")
+
+        class Server:
+            def ban_player(self, player):
+                with path.open("a", encoding="utf-8") as handle:
+                    handle.write(f"{player['steam_id']}\n")
+                return True
+
+            def unban_player(self, player):
+                path.write_text("", encoding="utf-8")
+                return True
+
+            def get_banned_players(self):
+                return None
+
+        manager = BanlistManager(server.bus, settings, str(path), client=Server())
+        controller.ban_player.side_effect = manager.ban
+        controller.unban_player.side_effect = manager.unban
         snapshot = dict(controller.get_snapshot.return_value)
         controller.get_snapshot.side_effect = lambda: {
             **snapshot,

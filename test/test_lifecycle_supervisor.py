@@ -17,6 +17,7 @@ from src.lifecycle.messages import (
     ProcessScanRequest,
     ProcessScanResult,
     ProcessSnapshot,
+    PidFileRequest,
     RosterPersistRequest,
     RosterSample,
     ServerUpdateCheck,
@@ -265,6 +266,24 @@ class TestSupervisor:
         assert len(ticks) == 1
         assert isinstance(ticks[0], PollRequest)
 
+    def test_failed_start_scan_refuses_launch(self, env):
+        scan = env.supervisor.handle(StartCommand())[0]
+        requests = env.supervisor.handle(
+            ProcessScanResult(
+                scan.generation,
+                ProcessSnapshot(
+                    tracked=None,
+                    tracked_running=False,
+                    found=None,
+                    error="process scan denied",
+                ),
+            )
+        )
+
+        assert env.supervisor.state == LifecycleState.STOPPED
+        assert env.pm.launch_calls == []
+        assert not any(isinstance(request, LaunchRequest) for request in requests)
+
     @pytest.mark.parametrize("tracked_before", [True, False])
     def test_start_scan_adopts_a_live_process(self, env, tracked_before):
         identity = ProcessIdentity(1001, 10.0)
@@ -288,7 +307,9 @@ class TestSupervisor:
             )
         )
 
-        assert requests == []
+        assert len(requests) == 1
+        assert isinstance(requests[0], PidFileRequest)
+        assert requests[0].identity == identity
         assert env.supervisor.state == LifecycleState.RUNNING
         assert env.pm.launch_calls == []
         assert env.pm.tracked_identity == identity

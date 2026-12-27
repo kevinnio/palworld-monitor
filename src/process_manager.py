@@ -22,6 +22,7 @@ from typing import Optional
 
 import psutil
 
+from src import atomic_write
 from src.lifecycle.messages import ProcessIdentity, ProcessSnapshot
 
 
@@ -88,10 +89,9 @@ class OSProcessManager:
 
     def _save_pid_to_file(self, pid):
         try:
-            with open(self.pid_file_name(), "w") as f:
-                f.write(str(pid))
+            atomic_write.replace_text(self.pid_file_name(), [str(pid)])
         except Exception:
-            pass
+            logging.exception("Could not save the PalServer PID file")
 
     def _load_identity_from_file(self):
         if not os.path.exists(self.pid_file_name()):
@@ -107,21 +107,32 @@ class OSProcessManager:
         with contextlib.suppress(Exception):
             os.remove(self.pid_file_name())
 
-    def set_known_identity(self, identity: ProcessIdentity):
+    def persist_identity(self, identity: Optional[ProcessIdentity]):
+        """Write or remove the PID file on the runtime's process worker."""
+        if identity is None:
+            self._remove_pid_file()
+        else:
+            self._save_pid_to_file(identity.pid)
+
+    def set_known_identity(self, identity: ProcessIdentity, *, persist: bool = True):
         """Record the process we own before any SERVER_STARTED is committed."""
         with self._lock:
             self._identity = identity
-            self._save_pid_to_file(identity.pid)
+        if persist:
+            self.persist_identity(identity)
 
-    def clear_identity(self, expected: Optional[ProcessIdentity]) -> bool:
+    def clear_identity(
+        self, expected: Optional[ProcessIdentity], *, persist: bool = True
+    ) -> bool:
         """Compare-and-clear: never forget a replacement process."""
         with self._lock:
             current = self._identity
             if current is None or expected is None or not current.matches(expected):
                 return False
             self._identity = None
-            self._remove_pid_file()
-            return True
+        if persist:
+            self.persist_identity(None)
+        return True
 
     def identity_is_running(self, identity: Optional[ProcessIdentity]) -> bool:
         if identity is None:
@@ -132,8 +143,6 @@ class OSProcessManager:
             return False
         except psutil.AccessDenied:
             return psutil.pid_exists(identity.pid)
-        except Exception:
-            return False
 
         try:
             # An unreadable create time counts as a match, as it always has.
@@ -152,8 +161,6 @@ class OSProcessManager:
             return False
         except psutil.AccessDenied:
             return True
-        except Exception:
-            return False
 
     def find_process_identity(self, name) -> Optional[ProcessIdentity]:
         """Return the first matching process, preferring the tracked instance.
@@ -189,17 +196,26 @@ class OSProcessManager:
                 ):
                     continue
         except Exception:
-            pass
+            logging.exception("PalServer process discovery failed")
+            raise
         return first
 
     def observe(self) -> ProcessSnapshot:
-        """I/O-only observation for the lifecycle supervisor."""
+        """I/O-only observation; an error means the process state is unknown."""
         tracked = self.tracked_identity
-        return ProcessSnapshot(
-            tracked=tracked,
-            tracked_running=self.identity_is_running(tracked),
-            found=self.find_process_identity("PalServer"),
-        )
+        try:
+            return ProcessSnapshot(
+                tracked=tracked,
+                tracked_running=self.identity_is_running(tracked),
+                found=self.find_process_identity("PalServer"),
+            )
+        except Exception as exc:
+            return ProcessSnapshot(
+                tracked=tracked,
+                tracked_running=False,
+                found=None,
+                error=str(exc) or "process scan failed",
+            )
 
     def _spawn(self, exe_path, exe_args, **popen_kwargs) -> ProcessIdentity:
         process = subprocess.Popen(

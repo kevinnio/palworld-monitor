@@ -20,7 +20,7 @@ import socket
 import json
 import queue
 import re
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from flask import Flask, render_template, request, jsonify, redirect, url_for, Response
 from flask_login import (
     LoginManager,
@@ -250,7 +250,13 @@ class WebServer:
         snapshot = dict(self.palworld_controller.get_snapshot())
         snapshot["revision"] = snapshot.get("revision", 0)
         snapshot["players"] = list(snapshot.get("players", []))
-        snapshot["banned_players"] = list(snapshot.get("banned_players", []))
+        banned_players = snapshot.get("banned_players")
+        snapshot["banned_players"] = (
+            list(banned_players) if banned_players is not None else None
+        )
+        snapshot["banlistAvailable"] = snapshot.get(
+            "banlistAvailable", banned_players is not None
+        )
         snapshot["monitorUpdate"] = self._monitor_update
         return snapshot
 
@@ -548,6 +554,19 @@ class WebServer:
                 self.login_tracker.record_successful_login(ip_address)
 
                 next_page = request.args.get("redirect", "/")
+                try:
+                    parsed = urlsplit(next_page)
+                except ValueError:
+                    parsed = None
+                if (
+                    parsed is None
+                    or parsed.scheme
+                    or parsed.netloc
+                    or not next_page.startswith("/")
+                    or next_page.startswith("//")
+                    or "\\" in next_page
+                ):
+                    next_page = "/"
                 return redirect(next_page)
             else:
                 self.login_tracker.record_failed_attempt(ip_address)
@@ -622,6 +641,13 @@ class WebServer:
         logging.info(
             f"Server action '{action}' by {current_user.username} from {request.remote_addr}"
         )
+        if (
+            action in {"startServer", "stopServer"}
+            and not self._settings.web.controlServer
+        ):
+            return self._json_state(
+                success=False, message="Server controls are disabled."
+            )
         if action == "startServer":
             return self._handle_start()
         elif action == "stopServer":
@@ -675,7 +701,7 @@ class WebServer:
         return "Update started."
 
     def _handle_sync_bans(self):
-        """Handle a request to converge the server's banlist with its bans."""
+        """Apply the server's reported bans through its REST API."""
         report = self.palworld_controller.sync_bans()
         success = bool(report.ok)
         return self._json_state(
@@ -695,9 +721,9 @@ class WebServer:
         added = list(getattr(report, "added", []) or [])
         removed = list(getattr(report, "removed", []) or [])
         if not added and not removed:
-            return "The banlist already matches the players the server bans."
+            return "PalServer already has the reported bans."
 
-        message = f"Updated the banlist: {len(added)} added, {len(removed)} removed."
+        message = f"Updated PalServer bans: {len(added)} added, {len(removed)} removed."
         if not getattr(report, "reconciled", False):
             message += (
                 " The server does not report its own ban list, so this change is "
@@ -748,7 +774,14 @@ class WebServer:
     def _handle_get_banned(self):
         """Handle request to get list of banned players."""
         snapshot = self._refresh_snapshot()
-        return jsonify(success=True, banned_players=list(snapshot["banned_players"]))
+        banned_players = snapshot["banned_players"]
+        if banned_players is None:
+            return jsonify(
+                success=False,
+                banned_players=None,
+                message="The PalServer ban list is unavailable.",
+            )
+        return jsonify(success=True, banned_players=list(banned_players))
 
     def start(self, on_exit=None):
         """Serve the dashboard on a worker thread, and return once it is listening.

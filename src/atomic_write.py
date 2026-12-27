@@ -6,11 +6,10 @@ the previous file, not a truncated file the next start reads as corrupt, and a
 failed write leaves no temp file behind.
 
 Every writer of app-owned state goes through here: the roster in
-`src/player_manager.py` and the server's banlist in `src/banlist_manager.py`.
+`src/player_manager.py`, PID files in `src/process_manager.py`, and settings in
+`src/settings.py`. The server-owned `banlist.txt` is read-only to the monitor.
 Two things stay with the caller because they are the caller's own contract:
-creating the target's directory, and what to report - the ban owner reads the
-file back and restores its previous content when that check fails, the roster
-logs a failure and keeps the file it wrote last.
+creating the target's directory and reporting a failed write.
 """
 
 from typing import Any, Callable, Iterable
@@ -47,7 +46,7 @@ def replace_text(
             creates it and reports a failure in its own terms.
         lines: Exact lines to write. Nothing is added between them.
         prefix: Prefix of the temp file's name. ``tempfile``'s own default is
-            what the banlist has always used.
+            used unless a caller needs a deliberate name shape.
         suffix: Suffix of the temp file's name. A caller passes a deliberate
             name shape when the folder is read by something that ignores it:
             the roster writes ``.players.json.<random>.tmp`` next to a
@@ -96,9 +95,8 @@ def _replace_whole(
     A replacement keeps the target's permission bits and extended attributes
     (on Linux, a group ACL) when the target already existed. Without that, the
     temp file's creation mode becomes the file's: `tempfile` creates it `0600`,
-    so the server's own `banlist.txt` would come back readable by the monitor
-    account alone, and a PalServer running as another user could no longer
-    write it.
+    so an app-owned file would come back readable by the monitor account alone
+    and another account could no longer write it.
     """
     temp_path = None
     try:

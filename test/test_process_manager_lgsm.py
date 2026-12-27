@@ -219,3 +219,14 @@ class TestProcessIdentityTracking:
         assert snapshot.tracked_running is False
         assert snapshot.found == replacement
         assert manager.tracked_identity == tracked
+
+    def test_observe_marks_a_failed_scan_unknown(self, manager):
+        manager.find_process_identity = MagicMock(
+            side_effect=RuntimeError("scan denied")
+        )
+
+        snapshot = manager.observe()
+
+        assert snapshot.error == "scan denied"
+        assert snapshot.found is None
+        assert snapshot.tracked_running is False

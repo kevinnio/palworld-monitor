@@ -181,5 +181,5 @@ class PalWorldController:
         return self.banlist_manager.can_sync_bans
 
     def sync_bans(self):
-        """Converge the server's banlist with the ban list the server reports."""
+        """Apply the server's reported bans through its REST API."""
         return self.banlist_manager.sync_with_server()

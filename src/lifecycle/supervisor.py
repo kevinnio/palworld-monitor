@@ -35,6 +35,7 @@ from src.lifecycle.messages import (
     ProcessScanRequest,
     ProcessScanResult,
     ProcessSnapshot,
+    PidFileRequest,
     RosterPersistRequest,
     RosterSample,
     SaveRequest,
@@ -170,7 +171,7 @@ class Supervisor:
         last sample: a snapshot is allowed to be at most as old as it is read,
         and a reader that re-bases on it cannot move a live counter backwards.
         """
-        banned_players = list(self.banlist_manager.get_banned_players())
+        banned_players = self.banlist_manager.get_banned_players()
         with self._state_lock:
             return {
                 "revision": self._revision,
@@ -179,6 +180,7 @@ class Supervisor:
                 "playerCount": self.player_manager.get_player_count(),
                 "players": self.player_manager.get_all_players(),
                 "banned_players": banned_players,
+                "banlistAvailable": banned_players is not None,
                 "palServerName": self._server_name,
                 "palServerVersion": self._server_version,
                 "uptimeSeconds": self._uptime_seconds_locked(),
@@ -333,6 +335,8 @@ class Supervisor:
     def _handle_server_update_result(self, result: ServerUpdateResult):
         recheck = False
         with self._state_lock:
+            if result.generation != self._generation or not self._update_running:
+                return []
             self._update_running = False
             self._update_queued = False
             self._update_progress = None
@@ -662,6 +666,9 @@ class Supervisor:
         with self._state_lock:
             if observation.generation != self._generation:
                 return []
+        if observation.snapshot.error:
+            logging.warning("Process state unavailable: %s", observation.snapshot.error)
+            return []
         return self._handle_process_snapshot(observation.snapshot)
 
     def _handle_process_scan_result(self, result: ProcessScanResult) -> list:
@@ -679,6 +686,12 @@ class Supervisor:
             if self._state != LifecycleState.STARTING:
                 return []
             update_running = self._update_running
+        if result.snapshot.error:
+            logging.warning(
+                "Not launching the server because process discovery failed: %s",
+                result.snapshot.error,
+            )
+            return self._commit_down()
         if update_running:
             # The same guard as the start command: never launch over a download
             # that is rewriting the server's files.
@@ -686,8 +699,7 @@ class Supervisor:
             return self._commit_down()
         if result.snapshot.found is not None:
             logging.warning("A Palworld server is already running; adopting it.")
-            self._adopt(result.snapshot.found)
-            return []
+            return self._adopt(result.snapshot.found)
         if result.snapshot.tracked_running:
             logging.warning("A Palworld server is already running.")
             return self._commit_down()
@@ -737,13 +749,16 @@ class Supervisor:
                 replacement = snapshot.found
             if replacement is None and not self._stopped_reconciled:
                 reconcile = True
-        if stale_tracking is not None:
-            self.process_manager.clear_identity(stale_tracking)
+        requests = []
+        if stale_tracking is not None and self.process_manager.clear_identity(
+            stale_tracking, persist=False
+        ):
+            requests.append(PidFileRequest(None))
         if replacement is not None:
-            self._adopt(replacement)
+            requests.extend(self._adopt(replacement))
         elif reconcile:
-            return self._reconcile_stopped()
-        return []
+            requests.extend(self._reconcile_stopped())
+        return requests
 
     def _handle_active_snapshot(self, snapshot: ProcessSnapshot) -> list:
         replacement = None
@@ -759,12 +774,13 @@ class Supervisor:
                 replacement = snapshot.found
         requests = self._commit_down()
         if replacement is not None:
-            self._adopt(replacement)
+            requests.extend(self._adopt(replacement))
         return requests
 
-    def _adopt(self, identity: ProcessIdentity):
-        self.process_manager.set_known_identity(identity)
+    def _adopt(self, identity: ProcessIdentity) -> list:
+        self.process_manager.set_known_identity(identity, persist=False)
         self._commit_started(identity)
+        return [PidFileRequest(identity)]
 
     def _handle_roster_sample(self, sample: RosterSample) -> list:
         stop_now = False
@@ -776,22 +792,35 @@ class Supervisor:
                 return []
             if self._identity is None or not self._identity.matches(sample.identity):
                 return []
+            generation = self._generation
+            players = None if sample.players is None else list(sample.players)
+
+        committed_players = None
+        if players is not None:
+            # PlayerManager publishes roster events after releasing its own
+            # lock. Keep that call outside the supervisor state lock too.
+            committed_players = self.player_manager.update_players_from_server(players)
+
+        with self._state_lock:
+            if (
+                sample.generation != self._generation
+                or self._state != LifecycleState.RUNNING
+                or self._identity is None
+                or not self._identity.matches(sample.identity)
+            ):
+                return []
             self._poll_inflight = False
             self._poll_due_at = self._clock() + self.poll_interval
-            generation = self._generation
-            if sample.players is None:
+            if players is None:
                 # REST is unknown/unavailable: keep the last-known roster and
                 # never let an empty-looking failure trigger auto-stop.
                 self._player_data = "unavailable"
                 self._auto_stop, _decision = auto_stop.on_unavailable(self._auto_stop)
             else:
-                players = list(sample.players)
                 self._player_data = "ok"
                 # The roster is authoritative in memory here. Writing it to
                 # disk is a request, so a slow disk never holds this lock.
-                persist = self._roster_persist_request_locked(
-                    self.player_manager.update_players_from_server(players)
-                )
+                persist = self._roster_persist_request_locked(committed_players)
                 self._auto_stop, decision = auto_stop.on_roster(
                     self._auto_stop,
                     config=self._auto_stop_config(),
@@ -935,7 +964,7 @@ class Supervisor:
         # the length of a replace. Read it before `_state_lock` so no reader
         # waits behind that write while holding the state lock; a slow write
         # still delays this thread's next transition, which owns this read.
-        banned_players = list(self.banlist_manager.get_banned_players())
+        banned_players = self.banlist_manager.get_banned_players()
         self._publish_outside_state_lock(
             Event.SERVER_STATUS,
             lambda revision: {
@@ -944,6 +973,7 @@ class Supervisor:
                 "playerData": self._player_data,
                 "playerCount": self.player_manager.get_player_count(),
                 "banned_players": banned_players,
+                "banlistAvailable": banned_players is not None,
                 "generation": generation,
             },
         )
@@ -958,11 +988,16 @@ class Supervisor:
         with self._state_lock:
             if self._state != LifecycleState.STOPPED or self._stopped_reconciled:
                 return []
-            persist = self._roster_persist_request_locked(
-                self.player_manager.mark_all_offline()
-            )
-            self._stopped_reconciled = True
             generation = self._generation
+
+        # PlayerManager publishes roster events after releasing its own lock;
+        # neither that lock nor the supervisor lock is held here.
+        players = self.player_manager.mark_all_offline()
+        with self._state_lock:
+            if self._state != LifecycleState.STOPPED or self._stopped_reconciled:
+                return []
+            persist = self._roster_persist_request_locked(players)
+            self._stopped_reconciled = True
         self._publish_outside_state_lock(
             Event.SERVER_STOPPED,
             lambda revision: {
@@ -1007,6 +1042,11 @@ class Supervisor:
     def _commit_down(self) -> list:
         with self._state_lock:
             stopped = self._identity
+
+        # Do not hold the supervisor state lock while PlayerManager publishes
+        # PLAYER_LEFT after updating and unlocking the roster.
+        players = self.player_manager.mark_all_offline()
+        with self._state_lock:
             self._state = LifecycleState.STOPPED
             self._identity = None
             self._generation += 1
@@ -1016,9 +1056,7 @@ class Supervisor:
             self.last_server_stopped_time = self._clock()
             self._poll_due_at = None
             self._poll_inflight = False
-            persist = self._roster_persist_request_locked(
-                self.player_manager.mark_all_offline()
-            )
+            persist = self._roster_persist_request_locked(players)
             self._server_version = None
             self._server_name = None
             self._uptime_seconds = None
@@ -1026,9 +1064,13 @@ class Supervisor:
             self._telemetry_due_at = None
             generation = self._generation
 
+        pid_requests = []
+
         def release_identity():
-            if stopped is not None:
-                self.process_manager.clear_identity(stopped)
+            if stopped is not None and self.process_manager.clear_identity(
+                stopped, persist=False
+            ):
+                pid_requests.append(PidFileRequest(None))
 
         self._publish_outside_state_lock(
             Event.SERVER_STOPPED,
@@ -1040,7 +1082,7 @@ class Supervisor:
             },
             after_unlock=release_identity,
         )
-        return [persist]
+        return [persist, *pid_requests]
 
     # ------------------------------------------------------------------
     # Discovery and auto-stop helpers

@@ -34,17 +34,17 @@ AREAS = (
             "src/shutdown.py",
             "src/main.py",
         ),
-        "H2–H4, H8–H10, E1–E7, E11–E15, E21–E23, E29, E34–E37, E49, E52–E57",
+        "H2–H4, H8–H10, E1–E7, E11–E15, E21–E23, E29, E34–E37, E49, E52–E57, E61, E63, E67",
     ),
     (
         "web-ui",
         ("src/web_server.py", "src/auth.py", "src/templates/", "src/static/"),
-        "H1–H10, E7–E9, E13, E25–E29, E31–E33, E47, E48, E52–E55, E58–E60",
+        "H1–H10, E7–E9, E13, E25–E29, E31–E33, E47, E48, E52–E55, E58–E60, E65, E66, E68",
     ),
     (
         "players-bans",
         ("src/player_manager.py", "src/banlist_manager.py", "src/api_clients.py"),
-        "H5–H7, E5, E10, E17–E20, E24, E29, E34, E46, E47, E50, E57",
+        "H5–H7, E5, E10, E17–E20, E24, E29, E34, E46, E47, E50, E57, E62, E64",
     ),
     (
         "settings-setup",
@@ -56,7 +56,7 @@ AREAS = (
             "src/logging_setup.py",
             "src/shutdown.py",
         ),
-        "H1–H3, H10, E3, E5, E6, E13, E22–E25, E29, E35, E38–E45, E51, E52, E55, E57",
+        "H1–H3, H10, E3, E5, E6, E13, E22–E25, E29, E35, E38–E45, E51, E52, E55, E57, E67",
     ),
     (
         "telemetry-build",

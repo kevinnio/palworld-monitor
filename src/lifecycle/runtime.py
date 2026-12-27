@@ -26,6 +26,7 @@ from src.lifecycle.messages import (
     ProcessScanRequest,
     ProcessScanResult,
     ProcessSnapshot,
+    PidFileRequest,
     RosterPersistRequest,
     RosterSample,
     SaveRequest,
@@ -254,6 +255,7 @@ class LifecycleRuntime:
             if stop_monitor is not None:
                 stop_monitor()
 
+        process_worker_alive = False
         for name, thread in threads:
             if thread is threading.current_thread():
                 continue
@@ -261,10 +263,16 @@ class LifecycleRuntime:
             if name == "palworld-process":
                 timeout = self.process_worker_join_timeout
             thread.join(timeout=timeout)
+            if name == "palworld-process":
+                process_worker_alive = thread.is_alive()
             if thread.is_alive():
                 logging.warning(f"Thread {thread.name} did not stop in time")
 
-        self._flush_pending_roster_writes()
+        # A live worker drains queued roster writes in commit order after the
+        # older write finishes. Flushing here too could let that older write
+        # overwrite the newer one when the worker finally returns.
+        if not process_worker_alive:
+            self._flush_pending_roster_writes()
 
         close_process_manager = getattr(self.process_manager, "close", None)
         if close_process_manager is not None:
@@ -273,11 +281,9 @@ class LifecycleRuntime:
     def _flush_pending_roster_writes(self):
         """Write the newest roster the process worker did not reach.
 
-        Runs after the workers are joined, so this thread is the only writer
-        and player-file writes stay in commit order: a committed roster is
-        never lost when the app stops. A worker still busy past its join
-        timeout can finish an older write afterwards, which is the same
-        trade-off a late launch or stop already makes.
+        This runs only after the process worker has stopped. A worker that is
+        still busy is left to drain its queue in commit order instead, so an
+        older write can never finish after a newer flush.
         """
         writer = getattr(self.player_manager, "write_player_data", None)
         if writer is None:
@@ -364,6 +370,8 @@ class LifecycleRuntime:
                 self._dispatch(request)
 
     def _dispatch(self, request):
+        if self._closing.is_set() and not isinstance(request, RosterPersistRequest):
+            return
         if isinstance(request, PollRequest):
             self._poll_requests.put(request)
         elif isinstance(request, TelemetryRequest):
@@ -375,6 +383,7 @@ class LifecycleRuntime:
                 LaunchRequest,
                 StopRequest,
                 ProcessScanRequest,
+                PidFileRequest,
                 RosterPersistRequest,
                 SaveRequest,
                 ServerUpdateRequest,
@@ -514,14 +523,26 @@ class LifecycleRuntime:
         # Serialize process changes, including a restart after an observed exit
         # while the previous stop command is still returning. Roster writes
         # ride the same queue, so the player file follows commit order.
-        while not self._closing.is_set():
+        while True:
             request = self._process_requests.get()
             if request is _SHUTDOWN:
+                if self._closing.is_set():
+                    # The lifecycle thread can commit just as close begins.
+                    # Drain those roster writes even if they were queued after
+                    # the marker; never let an older write win afterwards.
+                    while True:
+                        try:
+                            pending = self._process_requests.get_nowait()
+                        except queue.Empty:
+                            break
+                        if isinstance(pending, RosterPersistRequest):
+                            self._run_roster_write(pending)
                 break
 
-            if self._closing.is_set():
-                self._process_requests.put(request)
-                break
+            if self._closing.is_set() and not isinstance(request, RosterPersistRequest):
+                # Do not start new process operations during shutdown. Roster
+                # writes already committed must still drain in queue order.
+                continue
 
             if isinstance(request, LaunchRequest):
                 self._run_launch(request)
@@ -529,6 +550,8 @@ class LifecycleRuntime:
                 self._run_stop(request)
             elif isinstance(request, ProcessScanRequest):
                 self._run_process_scan(request)
+            elif isinstance(request, PidFileRequest):
+                self._run_pid_file(request)
             elif isinstance(request, RosterPersistRequest):
                 self._run_roster_write(request)
             elif isinstance(request, SaveRequest):
@@ -562,12 +585,22 @@ class LifecycleRuntime:
     def _run_process_scan(self, request: ProcessScanRequest):
         try:
             snapshot = self.process_manager.observe()
-        except Exception:
+        except Exception as exc:
             logging.exception("Process scan for a start failed")
-            # Reporting no process lets the start proceed; a launch failure
-            # returns to STOPPED, and detection keeps watching the process.
-            snapshot = ProcessSnapshot(tracked=None, tracked_running=False, found=None)
+            # Unknown is not empty: the supervisor must refuse this launch.
+            snapshot = ProcessSnapshot(
+                tracked=None,
+                tracked_running=False,
+                found=None,
+                error=str(exc) or "process scan failed",
+            )
         self._observations.put(ProcessScanResult(request.generation, snapshot))
+
+    def _run_pid_file(self, request: PidFileRequest):
+        try:
+            self.process_manager.persist_identity(request.identity)
+        except Exception:
+            logging.exception("PID file persistence failed")
 
     def _run_roster_write(self, request: RosterPersistRequest):
         writer = getattr(self.player_manager, "write_player_data", None)
