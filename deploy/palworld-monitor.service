@@ -43,7 +43,7 @@ Environment=LOG_LEVEL=INFO
 # gone, so stop it yourself if you want it down with the monitor.
 # On an LGSM install a launch or stop in flight can outlast systemd's default
 # 90 s. Uncomment to let `systemctl stop` wait out the close sequence instead
-# of killing it (README explains the 170 s budget).
+# of killing it.
 #TimeoutStopSec=180
 
 [Install]
